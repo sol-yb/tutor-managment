@@ -76,6 +76,22 @@ router.get('/grade-levels', async (_request, response, next) => {
   } catch (error) { next(error); }
 });
 
+router.get('/public/stats', async (_request, response, next) => {
+  try {
+    const [approvedTutors, families, students, lessons] = await Promise.all([
+      prisma.tutor.count({ where: { applicationStatus: 'APPROVED', user: { status: 'ACTIVE' } } }),
+      prisma.family.count(),
+      prisma.student.count(),
+      prisma.lesson.count({ where: { status: 'COMPLETED' } }),
+    ]);
+    response.json({
+      success: true,
+      message: 'Public statistics retrieved',
+      data: { approvedTutors, families, students, completedLessons: lessons },
+    });
+  } catch (error) { next(error); }
+});
+
 router.get('/tutors', async (request: AuthRequest, response, next) => {
   try {
     const p = pagination(request);
@@ -88,6 +104,7 @@ router.get('/tutors', async (request: AuthRequest, response, next) => {
       ...(search ? { OR: [
         { biography: { contains: search, mode: 'insensitive' } },
         { user: { fullName: { contains: search, mode: 'insensitive' } } },
+        { subjects: { some: { subject: { name: { contains: search, mode: 'insensitive' } } } } },
       ] } : {}),
     };
     const [items, total] = await Promise.all([
@@ -138,6 +155,11 @@ router.post('/payments/chapa/webhook', async (request, response, next) => {
       const setting = await tx.systemSetting.findUnique({ where: { key: 'platform.commissionRate' } });
       const rate = new Prisma.Decimal(setting?.value ?? '15');
       await tx.platformCommission.create({ data: { paymentId: payment.id, amount: payment.amount.mul(rate).div(100), rate } });
+      await tx.invoice.upsert({
+        where: { paymentId: payment.id },
+        update: {},
+        create: { paymentId: payment.id, number: `INV-${payment.id.slice(-10).toUpperCase()}` },
+      });
     });
     response.status(200).json({ success: true, message: 'Webhook processed', data: null });
   } catch (error) { next(error); }
@@ -174,10 +196,91 @@ router.get('/payments/chapa/callback', async (request, response, next) => {
 
 router.use(requireAuth);
 
+router.get('/family/dashboard', requireRole('FAMILY'), async (request: AuthRequest, response, next) => {
+  try {
+    const family = await prisma.family.findUniqueOrThrow({ where: { userId: request.auth!.userId } });
+    const now = new Date();
+    const [students, requests, upcomingLessons, pendingPayments, progressReports, unreadNotifications] = await Promise.all([
+      prisma.student.count({ where: { familyId: family.id } }),
+      prisma.tutoringRequest.count({ where: { familyId: family.id } }),
+      prisma.lesson.count({
+        where: {
+          engagement: { request: { familyId: family.id } },
+          scheduledStart: { gte: now },
+          status: { notIn: ['CANCELLED', 'COMPLETED'] },
+        },
+      }),
+      prisma.payment.count({ where: { familyId: family.id, status: 'PENDING' } }),
+      prisma.progressReport.count({ where: { student: { familyId: family.id } } }),
+      prisma.notification.count({ where: { userId: request.auth!.userId, readAt: null } }),
+    ]);
+    response.json({
+      success: true,
+      message: 'Family dashboard retrieved',
+      data: { students, requests, upcomingLessons, pendingPayments, progressReports, unreadNotifications },
+    });
+  } catch (error) { next(error); }
+});
+
+router.get('/tutor/dashboard', requireRole('TUTOR'), async (request: AuthRequest, response, next) => {
+  try {
+    const tutor = await prisma.tutor.findUniqueOrThrow({ where: { userId: request.auth!.userId } });
+    const now = new Date();
+    const [pendingAssignments, activeStudents, upcomingLessons, earnings, unreadNotifications] = await Promise.all([
+      prisma.tutorAssignment.count({ where: { tutorId: tutor.id, status: 'PROPOSED' } }),
+      prisma.tutoringEngagement.count({ where: { tutorId: tutor.id, status: 'ACTIVE' } }),
+      prisma.lesson.count({
+        where: {
+          engagement: { tutorId: tutor.id },
+          scheduledStart: { gte: now },
+          status: { notIn: ['CANCELLED', 'COMPLETED'] },
+        },
+      }),
+      prisma.tutorEarning.aggregate({ where: { tutorId: tutor.id }, _sum: { amount: true } }),
+      prisma.notification.count({ where: { userId: request.auth!.userId, readAt: null } }),
+    ]);
+    response.json({
+      success: true,
+      message: 'Tutor dashboard retrieved',
+      data: { pendingAssignments, activeStudents, upcomingLessons, totalEarnings: earnings._sum.amount?.toString() ?? '0', unreadNotifications },
+    });
+  } catch (error) { next(error); }
+});
+
 router.get('/family/profile', requireRole('FAMILY'), async (request: AuthRequest, response, next) => {
   try {
-    const family = await prisma.family.findUnique({ where: { userId: request.auth!.userId }, include: { user: true, students: { include: { subjects: { include: { subject: true } }, gradeLevel: true } } } });
+    const family = await prisma.family.findUnique({ where: { userId: request.auth!.userId }, include: {
+      user: { select: { id: true, email: true, fullName: true, phone: true, role: true, status: true, emailVerifiedAt: true } },
+      students: { include: { subjects: { include: { subject: true } }, gradeLevel: true } },
+    } });
     response.json({ success: true, message: 'Family profile retrieved', data: family });
+  } catch (error) { next(error); }
+});
+
+router.get('/family/tutors', requireRole('FAMILY'), async (request: AuthRequest, response, next) => {
+  try {
+    const family = await prisma.family.findUniqueOrThrow({ where: { userId: request.auth!.userId } });
+    const engagements = await prisma.tutoringEngagement.findMany({
+      where: { request: { familyId: family.id } },
+      include: { tutor: { include: { user: { select: { fullName: true, email: true } }, subjects: { include: { subject: true } }, reviews: { where: { approved: true } } } }, student: true },
+    });
+    const tutors = engagements.map((engagement) => ({
+      engagementId: engagement.id,
+      status: engagement.status,
+      student: engagement.student,
+      tutor: engagement.tutor,
+    }));
+    response.json({ success: true, message: 'Assigned tutors retrieved', data: tutors });
+  } catch (error) { next(error); }
+});
+
+router.get('/family/reviews', requireRole('FAMILY'), async (request: AuthRequest, response, next) => {
+  try {
+    const family = await prisma.family.findUniqueOrThrow({ where: { userId: request.auth!.userId } });
+    const reviews = await prisma.review.findMany({ where: { familyId: family.id }, include: {
+      tutor: { include: { user: { select: { fullName: true } } } }, engagement: true,
+    }, orderBy: { createdAt: 'desc' } });
+    response.json({ success: true, message: 'Family reviews retrieved', data: reviews });
   } catch (error) { next(error); }
 });
 
@@ -253,8 +356,59 @@ router.delete('/family/students/:id', requireRole('FAMILY'), async (request: Aut
 
 router.get('/tutor/profile', requireRole('TUTOR'), async (request: AuthRequest, response, next) => {
   try {
-    const tutor = await prisma.tutor.findUnique({ where: { userId: request.auth!.userId }, include: { user: true, qualifications: true, documents: true, subjects: { include: { subject: true } }, availability: true } });
+    const tutor = await prisma.tutor.findUnique({ where: { userId: request.auth!.userId }, include: {
+      user: { select: { id: true, email: true, fullName: true, phone: true, role: true, status: true, emailVerifiedAt: true } },
+      qualifications: true, documents: true, subjects: { include: { subject: true } }, availability: true,
+    } });
     response.json({ success: true, message: 'Tutor profile retrieved', data: tutor });
+  } catch (error) { next(error); }
+});
+
+router.get('/tutor/students', requireRole('TUTOR'), async (request: AuthRequest, response, next) => {
+  try {
+    const tutor = await prisma.tutor.findUniqueOrThrow({ where: { userId: request.auth!.userId } });
+    const engagements = await prisma.tutoringEngagement.findMany({
+      where: { tutorId: tutor.id, status: 'ACTIVE' },
+      include: { student: { include: { gradeLevel: true, subjects: { include: { subject: true } } } }, request: { include: { subject: true } } },
+    });
+    const students = engagements.map((engagement) => ({
+      engagementId: engagement.id,
+      ...engagement.student,
+      subject: engagement.request.subject,
+    }));
+    response.json({ success: true, message: 'Assigned students retrieved', data: students });
+  } catch (error) { next(error); }
+});
+
+router.get('/tutor/lessons', requireRole('TUTOR'), async (request: AuthRequest, response, next) => {
+  try {
+    const tutor = await prisma.tutor.findUniqueOrThrow({ where: { userId: request.auth!.userId } });
+    const lessons = await prisma.lesson.findMany({
+      where: { engagement: { tutorId: tutor.id } },
+      include: {
+        engagement: { include: { student: true, request: { include: { subject: true } } } },
+        attendance: true,
+        note: true,
+      },
+      orderBy: { scheduledStart: 'asc' },
+    });
+    response.json({ success: true, message: 'Tutor lessons retrieved', data: lessons });
+  } catch (error) { next(error); }
+});
+
+router.get('/family/lessons', requireRole('FAMILY'), async (request: AuthRequest, response, next) => {
+  try {
+    const family = await prisma.family.findUniqueOrThrow({ where: { userId: request.auth!.userId } });
+    const lessons = await prisma.lesson.findMany({
+      where: { engagement: { request: { familyId: family.id } } },
+      include: {
+        engagement: { include: { student: true, tutor: { include: { user: true } }, request: { include: { subject: true } } } },
+        attendance: true,
+        note: true,
+      },
+      orderBy: { scheduledStart: 'asc' },
+    });
+    response.json({ success: true, message: 'Family lessons retrieved', data: lessons });
   } catch (error) { next(error); }
 });
 
@@ -265,6 +419,7 @@ router.put('/tutor/profile', requireRole('TUTOR'), async (request: AuthRequest, 
       address: z.string().optional(), city: z.string().optional(), subCity: z.string().optional(), biography: z.string().optional(),
       teachingMethodology: z.string().optional(), experienceYears: z.number().int().min(0).optional(),
       hourlyRate: z.number().positive().optional(), preferredLocation: z.string().optional(), subjectIds: z.array(z.string()).optional(),
+      teachingLanguages: z.array(z.string().trim().min(1)).optional(), gradeLevels: z.array(z.string().trim().min(1)).optional(),
     }).parse(request.body);
     const tutor = await prisma.tutor.findUniqueOrThrow({ where: { userId: request.auth!.userId } });
     await prisma.$transaction(async (tx) => {
@@ -275,6 +430,7 @@ router.put('/tutor/profile', requireRole('TUTOR'), async (request: AuthRequest, 
           dateOfBirth: input.dateOfBirth ? new Date(input.dateOfBirth) : undefined, address: input.address, city: input.city, subCity: input.subCity,
           biography: input.biography, teachingMethodology: input.teachingMethodology, experienceYears: input.experienceYears,
           hourlyRate: input.hourlyRate, preferredLocation: input.preferredLocation,
+          teachingLanguages: input.teachingLanguages, gradeLevels: input.gradeLevels,
         },
       });
       if (input.subjectIds) {
@@ -328,9 +484,45 @@ router.get('/tutor/documents/:id/download', requireRole('TUTOR', 'SYSTEM_ADMIN')
 
 router.post('/admin/subjects', requireRole('SYSTEM_ADMIN'), async (request, response, next) => {
   try {
-    const input = z.object({ name: z.string().min(2), active: z.boolean().optional() }).parse(request.body);
+    const input = z.object({ name: z.string().min(2), category: z.string().optional(), description: z.string().optional(), active: z.boolean().optional() }).parse(request.body);
     const subject = await prisma.subject.create({ data: input });
     response.status(201).json({ success: true, message: 'Subject created', data: subject });
+  } catch (error) { next(error); }
+});
+
+router.put('/admin/subjects/:id', requireRole('SYSTEM_ADMIN'), async (request, response, next) => {
+  try {
+    const input = z.object({ name: z.string().min(2).optional(), category: z.string().optional(), description: z.string().optional(), active: z.boolean().optional() }).parse(request.body);
+    const subject = await prisma.subject.update({ where: { id: routeParam(request, 'id') }, data: input });
+    response.json({ success: true, message: 'Subject updated', data: subject });
+  } catch (error) { next(error); }
+});
+
+router.delete('/admin/subjects/:id', requireRole('SYSTEM_ADMIN'), async (request, response, next) => {
+  try {
+    const inUse = await prisma.tutoringRequest.count({ where: { subjectId: routeParam(request, 'id') } });
+    if (inUse > 0) {
+      await prisma.subject.update({ where: { id: routeParam(request, 'id') }, data: { active: false } });
+      return response.json({ success: true, message: 'Subject deactivated because it is in use', data: null });
+    }
+    await prisma.subject.delete({ where: { id: routeParam(request, 'id') } });
+    response.json({ success: true, message: 'Subject deleted', data: null });
+  } catch (error) { next(error); }
+});
+
+router.post('/admin/grade-levels', requireRole('SYSTEM_ADMIN'), async (request, response, next) => {
+  try {
+    const input = z.object({ name: z.string().min(2) }).parse(request.body);
+    const gradeLevel = await prisma.gradeLevel.create({ data: input });
+    response.status(201).json({ success: true, message: 'Grade level created', data: gradeLevel });
+  } catch (error) { next(error); }
+});
+
+router.put('/admin/grade-levels/:id', requireRole('SYSTEM_ADMIN'), async (request, response, next) => {
+  try {
+    const input = z.object({ name: z.string().min(2) }).parse(request.body);
+    const gradeLevel = await prisma.gradeLevel.update({ where: { id: routeParam(request, 'id') }, data: input });
+    response.json({ success: true, message: 'Grade level updated', data: gradeLevel });
   } catch (error) { next(error); }
 });
 
@@ -355,21 +547,78 @@ router.get('/admin/tutor-applications', requireRole('SYSTEM_ADMIN'), async (requ
     const status = typeof request.query.status === 'string' ? request.query.status : undefined;
     const where = status ? { status: status as any } : {};
     const [items, total] = await Promise.all([
-      prisma.tutorApplication.findMany({ where, skip: p.skip, take: p.pageSize, include: { tutor: { include: { user: true, qualifications: true, documents: true } } }, orderBy: { createdAt: 'desc' } }),
+      prisma.tutorApplication.findMany({ where, skip: p.skip, take: p.pageSize, include: { tutor: {
+        include: {
+          user: { select: { id: true, email: true, fullName: true, phone: true, status: true } },
+          qualifications: true, documents: true,
+        },
+      } }, orderBy: { createdAt: 'desc' } }),
       prisma.tutorApplication.count({ where }),
     ]);
     response.json({ success: true, message: 'Applications retrieved', data: { items, pagination: { page: p.page, pageSize: p.pageSize, total } } });
   } catch (error) { next(error); }
 });
 
+router.get('/admin/families', requireRole('SYSTEM_ADMIN'), async (request: AuthRequest, response, next) => {
+  try {
+    const p = pagination(request);
+    const search = typeof request.query.search === 'string' ? request.query.search : '';
+    const where: Prisma.FamilyWhereInput = search
+      ? {
+        OR: [
+          { user: { fullName: { contains: search, mode: 'insensitive' } } },
+          { user: { email: { contains: search, mode: 'insensitive' } } },
+          { city: { contains: search, mode: 'insensitive' } },
+        ],
+      }
+      : {};
+    const [items, total] = await Promise.all([
+      prisma.family.findMany({
+        where,
+        skip: p.skip,
+        take: p.pageSize,
+        include: { user: { select: { id: true, fullName: true, email: true, phone: true, status: true } }, students: true },
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.family.count({ where }),
+    ]);
+    response.json({ success: true, message: 'Families retrieved', data: { items, pagination: { page: p.page, pageSize: p.pageSize, total } } });
+  } catch (error) { next(error); }
+});
+
 router.get('/admin/dashboard', requireRole('SYSTEM_ADMIN'), async (_request, response, next) => {
   try {
-    const [families, students, tutors, approvedTutors, requests, engagements, lessons, payments] = await Promise.all([
-      prisma.family.count(), prisma.student.count(), prisma.tutor.count(), prisma.tutor.count({ where: { applicationStatus: 'APPROVED' } }),
-      prisma.tutoringRequest.count(), prisma.tutoringEngagement.count({ where: { status: 'ACTIVE' } }), prisma.lesson.count(),
+    const [
+      families, students, tutors, approvedTutors, pendingApplications, suspendedTutors,
+      requests, pendingRequests, unassignedRequests, activeEngagements, completedEngagements,
+      lessons, pendingPayments, successfulPayments, collected,
+    ] = await Promise.all([
+      prisma.family.count(),
+      prisma.student.count(),
+      prisma.tutor.count(),
+      prisma.tutor.count({ where: { applicationStatus: 'APPROVED', user: { status: 'ACTIVE' } } }),
+      prisma.tutorApplication.count({ where: { status: { in: ['SUBMITTED', 'UNDER_REVIEW', 'ADDITIONAL_INFORMATION_REQUIRED'] } } }),
+      prisma.tutor.count({ where: { applicationStatus: 'SUSPENDED' } }),
+      prisma.tutoringRequest.count(),
+      prisma.tutoringRequest.count({ where: { status: { in: ['SUBMITTED', 'UNDER_REVIEW', 'AWAITING_TUTOR_ASSIGNMENT'] } } }),
+      prisma.tutoringRequest.count({ where: { assignments: { none: {} } } }),
+      prisma.tutoringEngagement.count({ where: { status: 'ACTIVE' } }),
+      prisma.tutoringEngagement.count({ where: { status: 'COMPLETED' } }),
+      prisma.lesson.count(),
+      prisma.payment.count({ where: { status: 'PENDING' } }),
+      prisma.payment.count({ where: { status: 'PAID' } }),
       prisma.payment.aggregate({ _sum: { amount: true }, where: { status: 'PAID' } }),
     ]);
-    response.json({ success: true, message: 'Dashboard retrieved', data: { families, students, tutors, approvedTutors, requests, engagements, lessons, collectedAmount: payments._sum.amount?.toString() ?? '0' } });
+    response.json({
+      success: true,
+      message: 'Dashboard retrieved',
+      data: {
+        families, students, tutors, approvedTutors, pendingApplications, suspendedTutors,
+        tutoringRequests: requests, pendingRequests, unassignedRequests, activeEngagements,
+        completedEngagements, lessons, pendingPayments, successfulPayments,
+        collectedAmount: collected._sum.amount?.toString() ?? '0',
+      },
+    });
   } catch (error) { next(error); }
 });
 
@@ -377,14 +626,33 @@ router.post('/requests', requireRole('FAMILY'), async (request: AuthRequest, res
   try {
     const input = z.object({
       studentId: z.string(), subjectId: z.string(), gradeLevelId: z.string().optional(),
+      preferredTutorId: z.string().optional(),
       type: z.enum(['REGULAR', 'INTENSIVE', 'EXAM_PREPARATION', 'HOMEWORK_SUPPORT']),
       goals: z.string().optional(), preferredLocation: z.string().optional(), preferredStart: z.string().datetime().optional(),
+      preferredDays: z.array(z.string()).default([]),
+      preferredTime: z.string().optional(),
+      sessionsPerWeek: z.number().int().positive().max(7).optional(),
+      lessonDuration: z.number().int().positive().max(480).optional(),
+      additionalRequirements: z.string().optional(),
     }).parse(request.body);
     const family = await prisma.family.findUniqueOrThrow({ where: { userId: request.auth!.userId } });
     const student = await prisma.student.findFirst({ where: { id: input.studentId, familyId: family.id } });
     if (!student) throw new HttpError(404, 'Student not found');
+    if (input.preferredTutorId) {
+      const preferredTutor = await prisma.tutor.findFirst({
+        where: { id: input.preferredTutorId, applicationStatus: 'APPROVED', user: { status: 'ACTIVE' } },
+      });
+      if (!preferredTutor) throw new HttpError(400, 'Preferred tutor is not approved');
+    }
     const created = await prisma.tutoringRequest.create({
-      data: { familyId: family.id, studentId: input.studentId, subjectId: input.subjectId, gradeLevelId: input.gradeLevelId, type: input.type, status: 'SUBMITTED', goals: input.goals, preferredLocation: input.preferredLocation, preferredStart: input.preferredStart ? new Date(input.preferredStart) : null, createdById: request.auth!.userId },
+      data: {
+        familyId: family.id, studentId: input.studentId, subjectId: input.subjectId, gradeLevelId: input.gradeLevelId,
+        preferredTutorId: input.preferredTutorId, type: input.type, status: 'SUBMITTED', goals: input.goals,
+        preferredLocation: input.preferredLocation, preferredStart: input.preferredStart ? new Date(input.preferredStart) : null,
+        preferredDays: input.preferredDays, preferredTime: input.preferredTime,
+        sessionsPerWeek: input.sessionsPerWeek, lessonDuration: input.lessonDuration,
+        additionalRequirements: input.additionalRequirements, createdById: request.auth!.userId,
+      },
     });
     response.status(201).json({ success: true, message: 'Tutoring request submitted', data: created });
   } catch (error) { next(error); }
@@ -417,7 +685,7 @@ router.post('/admin/requests/:id/assign', requireRole('SYSTEM_ADMIN'), async (re
     const requestRecord = await prisma.tutoringRequest.findUnique({ where: { id: routeParam(request, 'id') } });
     if (!requestRecord) throw new HttpError(404, 'Request not found');
     const assignment = await prisma.tutorAssignment.create({ data: { requestId: requestRecord.id, tutorId: tutor.id, status: 'PROPOSED' } });
-    await prisma.tutoringRequest.update({ where: { id: requestRecord.id }, data: { status: 'MATCHING' } });
+    await prisma.tutoringRequest.update({ where: { id: requestRecord.id }, data: { status: 'TUTOR_PROPOSED' } });
     response.status(201).json({ success: true, message: 'Tutor assignment created', data: assignment });
   } catch (error) { next(error); }
 });
@@ -433,10 +701,43 @@ router.put('/assignments/:id/status', requireRole('TUTOR'), async (request: Auth
   } catch (error) { next(error); }
 });
 
+router.put('/requests/:id/family-confirmation', requireRole('FAMILY'), async (request: AuthRequest, response, next) => {
+  try {
+    const input = z.object({ confirmed: z.boolean() }).parse(request.body);
+    const family = await prisma.family.findUniqueOrThrow({ where: { userId: request.auth!.userId } });
+    const tutoringRequest = await prisma.tutoringRequest.findFirst({ where: { id: routeParam(request, 'id'), familyId: family.id } });
+    if (!tutoringRequest) throw new HttpError(404, 'Request not found');
+    const status = input.confirmed ? 'APPROVED' : 'CANCELLED';
+    await prisma.tutoringRequest.update({ where: { id: tutoringRequest.id }, data: { status } });
+    if (!input.confirmed) {
+      await prisma.tutorAssignment.updateMany({ where: { requestId: tutoringRequest.id, status: { in: ['PROPOSED', 'ACTIVE'] } }, data: { status: 'DECLINED', respondedAt: new Date() } });
+    }
+    await auditLog({ userId: request.auth!.userId, action: 'FAMILY_ASSIGNMENT_CONFIRMATION', entity: 'TutoringRequest', entityId: tutoringRequest.id, metadata: { confirmed: input.confirmed }, ipAddress: request.ip });
+    response.json({ success: true, message: input.confirmed ? 'Assignment confirmed' : 'Assignment declined', data: null });
+  } catch (error) { next(error); }
+});
+
+router.put('/admin/requests/:id/status', requireRole('SYSTEM_ADMIN'), async (request: AuthRequest, response, next) => {
+  try {
+    const input = z.object({
+      status: z.enum(['DRAFT', 'SUBMITTED', 'UNDER_REVIEW', 'AWAITING_TUTOR_ASSIGNMENT', 'TUTOR_PROPOSED', 'AWAITING_FAMILY_CONFIRMATION', 'APPROVED', 'PAYMENT_PENDING', 'CONFIRMED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'REJECTED']),
+      internalNotes: z.string().optional(),
+    }).parse(request.body);
+    const tutoringRequest = await prisma.tutoringRequest.findUnique({ where: { id: routeParam(request, 'id') } });
+    if (!tutoringRequest) throw new HttpError(404, 'Request not found');
+    await prisma.tutoringRequest.update({ where: { id: tutoringRequest.id }, data: { status: input.status, internalNotes: input.internalNotes } });
+    await auditLog({ userId: request.auth!.userId, action: 'UPDATE_REQUEST_STATUS', entity: 'TutoringRequest', entityId: tutoringRequest.id, metadata: { status: input.status }, ipAddress: request.ip });
+    response.json({ success: true, message: 'Request status updated', data: null });
+  } catch (error) { next(error); }
+});
+
 router.post('/admin/assignments/:id/activate', requireRole('SYSTEM_ADMIN'), async (request, response, next) => {
   try {
     const assignment = await prisma.tutorAssignment.findUnique({ where: { id: routeParam(request, 'id') }, include: { request: true } });
     if (!assignment || assignment.status !== 'ACTIVE') throw new HttpError(400, 'Assignment must be accepted by the tutor');
+    if (!['APPROVED', 'CONFIRMED', 'PAYMENT_PENDING'].includes(assignment.request.status)) {
+      throw new HttpError(400, 'Assignment requires family confirmation');
+    }
     const engagement = await prisma.$transaction(async (tx) => {
       const created = await tx.tutoringEngagement.create({ data: { requestId: assignment.requestId, assignmentId: assignment.id, tutorId: assignment.tutorId, studentId: assignment.request.studentId, status: 'ACTIVE' } });
       await tx.tutoringRequest.update({ where: { id: assignment.requestId }, data: { status: 'ASSIGNED' } });
@@ -490,13 +791,83 @@ router.put('/lessons/:id/attendance', requireRole('TUTOR'), async (request: Auth
   } catch (error) { next(error); }
 });
 
+router.put('/lessons/:id/status', requireRole('TUTOR'), async (request: AuthRequest, response, next) => {
+  try {
+    const input = z.object({
+      status: z.enum(['CONFIRMED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', 'MISSED', 'RESCHEDULED']),
+      topicsCovered: z.string().optional(),
+      performance: z.string().optional(),
+      rescheduleReason: z.string().optional(),
+    }).parse(request.body);
+    const tutor = await prisma.tutor.findUniqueOrThrow({ where: { userId: request.auth!.userId } });
+    const lesson = await prisma.lesson.findFirst({ where: { id: routeParam(request, 'id'), engagement: { tutorId: tutor.id } } });
+    if (!lesson) throw new HttpError(404, 'Lesson not found');
+    const updated = await prisma.lesson.update({
+      where: { id: lesson.id },
+      data: { status: input.status, topicsCovered: input.topicsCovered, performance: input.performance, rescheduleReason: input.rescheduleReason },
+    });
+    await auditLog({ userId: request.auth!.userId, action: 'UPDATE_LESSON_STATUS', entity: 'Lesson', entityId: lesson.id, metadata: { status: input.status }, ipAddress: request.ip });
+    response.json({ success: true, message: 'Lesson status updated', data: updated });
+  } catch (error) { next(error); }
+});
+
+router.put('/lessons/:id/reschedule', requireRole('TUTOR', 'FAMILY', 'SYSTEM_ADMIN'), async (request: AuthRequest, response, next) => {
+  try {
+    const input = z.object({ scheduledStart: z.string().datetime(), scheduledEnd: z.string().datetime(), reason: z.string().min(2) }).parse(request.body);
+    const start = new Date(input.scheduledStart);
+    const end = new Date(input.scheduledEnd);
+    if (end <= start) throw new HttpError(400, 'Lesson end must be after start');
+    const lesson = await prisma.lesson.findUnique({ where: { id: routeParam(request, 'id') }, include: { engagement: true } });
+    if (!lesson) throw new HttpError(404, 'Lesson not found');
+    if (request.auth!.role === 'TUTOR') {
+      const tutor = await prisma.tutor.findUnique({ where: { userId: request.auth!.userId } });
+      if (!tutor || tutor.id !== lesson.engagement.tutorId) throw new HttpError(403, 'Access denied');
+    } else if (request.auth!.role === 'FAMILY') {
+      const family = await prisma.family.findUnique({ where: { userId: request.auth!.userId } });
+      const requestRecord = await prisma.tutoringRequest.findUnique({ where: { id: lesson.engagement.requestId } });
+      if (!family || !requestRecord || requestRecord.familyId !== family.id) throw new HttpError(403, 'Access denied');
+    }
+    const conflict = await prisma.lesson.findFirst({
+      where: { id: { not: lesson.id }, status: { not: 'CANCELLED' }, scheduledStart: { lt: end }, scheduledEnd: { gt: start }, engagement: { tutorId: lesson.engagement.tutorId } },
+    });
+    if (conflict) throw new HttpError(409, 'Tutor has an overlapping lesson');
+    const updated = await prisma.lesson.update({ where: { id: lesson.id }, data: { scheduledStart: start, scheduledEnd: end, status: 'RESCHEDULED', rescheduleReason: input.reason } });
+    await auditLog({ userId: request.auth!.userId, action: 'RESCHEDULE_LESSON', entity: 'Lesson', entityId: lesson.id, metadata: { start, end, reason: input.reason }, ipAddress: request.ip });
+    response.json({ success: true, message: 'Lesson rescheduled', data: updated });
+  } catch (error) { next(error); }
+});
+
+router.put('/lessons/:id/note', requireRole('TUTOR'), async (request: AuthRequest, response, next) => {
+  try {
+    const input = z.object({ content: z.string().min(1) }).parse(request.body);
+    const tutor = await prisma.tutor.findUniqueOrThrow({ where: { userId: request.auth!.userId } });
+    const lesson = await prisma.lesson.findFirst({ where: { id: routeParam(request, 'id'), engagement: { tutorId: tutor.id } } });
+    if (!lesson) throw new HttpError(404, 'Lesson not found');
+    const note = await prisma.lessonNote.upsert({ where: { lessonId: lesson.id }, update: { content: input.content }, create: { lessonId: lesson.id, content: input.content } });
+    response.json({ success: true, message: 'Lesson note saved', data: note });
+  } catch (error) { next(error); }
+});
+
 router.post('/engagements/:id/progress', requireRole('TUTOR'), async (request: AuthRequest, response, next) => {
   try {
-    const input = z.object({ title: z.string().min(2), summary: z.string().min(2), strengths: z.string().optional(), improvements: z.string().optional() }).parse(request.body);
+    const input = z.object({
+      title: z.string().min(2), summary: z.string().min(2), strengths: z.string().optional(), improvements: z.string().optional(),
+      reportingPeriod: z.string().optional(), topicsCovered: z.string().optional(), homeworkCompletion: z.string().optional(),
+      attendanceSummary: z.string().optional(), performanceAssessment: z.string().optional(), recommendations: z.string().optional(),
+      nextObjectives: z.string().optional(),
+    }).parse(request.body);
     const tutor = await prisma.tutor.findUniqueOrThrow({ where: { userId: request.auth!.userId } });
     const engagement = await prisma.tutoringEngagement.findFirst({ where: { id: routeParam(request, 'id'), tutorId: tutor.id } });
     if (!engagement) throw new HttpError(404, 'Engagement not found');
-    const report = await prisma.progressReport.create({ data: { studentId: engagement.studentId, tutorId: tutor.id, title: input.title, summary: input.summary, strengths: input.strengths, improvements: input.improvements } });
+    const report = await prisma.progressReport.create({
+      data: {
+        studentId: engagement.studentId, tutorId: tutor.id, title: input.title, summary: input.summary,
+        strengths: input.strengths, improvements: input.improvements, reportingPeriod: input.reportingPeriod,
+        topicsCovered: input.topicsCovered, homeworkCompletion: input.homeworkCompletion,
+        attendanceSummary: input.attendanceSummary, performanceAssessment: input.performanceAssessment,
+        recommendations: input.recommendations, nextObjectives: input.nextObjectives,
+      },
+    });
     response.status(201).json({ success: true, message: 'Progress report created', data: report });
   } catch (error) { next(error); }
 });
@@ -509,6 +880,22 @@ router.get('/notifications', async (request: AuthRequest, response, next) => {
       prisma.notification.count({ where: { userId: request.auth!.userId } }),
     ]);
     response.json({ success: true, message: 'Notifications retrieved', data: { items, pagination: { page: p.page, pageSize: p.pageSize, total } } });
+  } catch (error) { next(error); }
+});
+
+router.put('/notifications/read-all', async (request: AuthRequest, response, next) => {
+  try {
+    await prisma.notification.updateMany({ where: { userId: request.auth!.userId, readAt: null }, data: { readAt: new Date() } });
+    response.json({ success: true, message: 'Notifications marked read', data: null });
+  } catch (error) { next(error); }
+});
+
+router.put('/notifications/:id/read', async (request: AuthRequest, response, next) => {
+  try {
+    const notification = await prisma.notification.findFirst({ where: { id: routeParam(request, 'id'), userId: request.auth!.userId } });
+    if (!notification) throw new HttpError(404, 'Notification not found');
+    await prisma.notification.update({ where: { id: notification.id }, data: { readAt: new Date() } });
+    response.json({ success: true, message: 'Notification marked read', data: null });
   } catch (error) { next(error); }
 });
 
@@ -589,6 +976,30 @@ router.post('/lessons/:id/homework', requireRole('TUTOR'), async (request: AuthR
     if (!lesson) throw new HttpError(404, 'Lesson not found');
     const homework = await prisma.homework.create({ data: { lessonId: lesson.id, title: input.title, description: input.description, dueAt: input.dueAt ? new Date(input.dueAt) : null } });
     response.status(201).json({ success: true, message: 'Homework created', data: homework });
+  } catch (error) { next(error); }
+});
+
+router.get('/tutor/homework', requireRole('TUTOR'), async (request: AuthRequest, response, next) => {
+  try {
+    const tutor = await prisma.tutor.findUniqueOrThrow({ where: { userId: request.auth!.userId } });
+    const homework = await prisma.homework.findMany({
+      where: { lesson: { engagement: { tutorId: tutor.id } } },
+      include: { lesson: { include: { engagement: { include: { student: true } } } }, submissions: true },
+      orderBy: { dueAt: 'asc' },
+    });
+    response.json({ success: true, message: 'Tutor homework retrieved', data: homework });
+  } catch (error) { next(error); }
+});
+
+router.get('/family/homework', requireRole('FAMILY'), async (request: AuthRequest, response, next) => {
+  try {
+    const family = await prisma.family.findUniqueOrThrow({ where: { userId: request.auth!.userId } });
+    const homework = await prisma.homework.findMany({
+      where: { lesson: { engagement: { request: { familyId: family.id } } } },
+      include: { lesson: { include: { engagement: { include: { student: true } } } }, submissions: true },
+      orderBy: { dueAt: 'asc' },
+    });
+    response.json({ success: true, message: 'Family homework retrieved', data: homework });
   } catch (error) { next(error); }
 });
 
@@ -719,6 +1130,13 @@ router.put('/admin/settings/:key', requireRole('SYSTEM_ADMIN'), async (request, 
   } catch (error) { next(error); }
 });
 
+router.get('/admin/settings', requireRole('SYSTEM_ADMIN'), async (_request, response, next) => {
+  try {
+    const settings = await prisma.systemSetting.findMany({ orderBy: { key: 'asc' } });
+    response.json({ success: true, message: 'Settings retrieved', data: settings });
+  } catch (error) { next(error); }
+});
+
 router.get('/tutor/availability', requireRole('TUTOR'), async (request: AuthRequest, response, next) => {
   try {
     const tutor = await prisma.tutor.findUniqueOrThrow({ where: { userId: request.auth!.userId } });
@@ -810,53 +1228,53 @@ router.post('/admin/tutor-payouts', requireRole('SYSTEM_ADMIN'), async (request:
       await tx.auditLog.create({ data: { userId: request.auth!.userId, action: 'CREATE_TUTOR_PAYOUT', entity: 'TutorPayout', entityId: created.id, metadata: JSON.stringify({ amount: input.amount }) } });
       return created;
     });
-
-    router.post('/admin/sms/test', requireRole('SYSTEM_ADMIN'), async (request, response, next) => {
-      try {
-        const input = z.object({ to: z.string().min(5), message: z.string().min(1).max(160) }).parse(request.body);
-        const sent = await sendSms(input.to, input.message);
-        if (!sent) throw new HttpError(503, 'SMS provider is not configured');
-        response.json({ success: true, message: 'SMS sent', data: null });
-      } catch (error) { next(error); }
-    });
-
-    router.get('/admin/reports/payments.csv', requireRole('SYSTEM_ADMIN'), async (_request, response, next) => {
-      try {
-        const payments = await prisma.payment.findMany({ include: { family: { include: { user: true } } }, orderBy: { createdAt: 'desc' } });
-        const rows = [
-          'id,createdAt,amount,currency,status,method,familyEmail',
-          ...payments.map((payment) => [
-            payment.id,
-            payment.createdAt.toISOString(),
-            payment.amount.toString(),
-            payment.currency,
-            payment.status,
-            payment.method,
-            `"${payment.family.user.email.replaceAll('"', '""')}"`,
-          ].join(',')),
-        ];
-        response.setHeader('Content-Type', 'text/csv');
-        response.setHeader('Content-Disposition', 'attachment; filename="payments.csv"');
-        response.send(rows.join('\n'));
-      } catch (error) { next(error); }
-    });
-
-    router.get('/admin/reports/payments.pdf', requireRole('SYSTEM_ADMIN'), async (_request, response, next) => {
-      try {
-        const payments = await prisma.payment.findMany({ include: { family: { include: { user: true } } }, orderBy: { createdAt: 'desc' }, take: 500 });
-        response.setHeader('Content-Type', 'application/pdf');
-        response.setHeader('Content-Disposition', 'attachment; filename="payments.pdf"');
-        const document = new PDFDocument({ margin: 36 });
-        document.pipe(response);
-        document.fontSize(18).text('Melihik Tutor - Payment Report');
-        document.moveDown();
-        payments.forEach((payment) => {
-          document.fontSize(10).text(`${payment.createdAt.toISOString()} | ${payment.family.user.email} | ${payment.amount} ${payment.currency} | ${payment.status}`);
-        });
-        document.end();
-      } catch (error) { next(error); }
-    });
     response.status(201).json({ success: true, message: 'Tutor payout created', data: payout });
+  } catch (error) { next(error); }
+});
+
+router.post('/admin/sms/test', requireRole('SYSTEM_ADMIN'), async (request, response, next) => {
+  try {
+    const input = z.object({ to: z.string().min(5), message: z.string().min(1).max(160) }).parse(request.body);
+    const sent = await sendSms(input.to, input.message);
+    if (!sent) throw new HttpError(503, 'SMS provider is not configured');
+    response.json({ success: true, message: 'SMS sent', data: null });
+  } catch (error) { next(error); }
+});
+
+router.get('/admin/reports/payments.csv', requireRole('SYSTEM_ADMIN'), async (_request, response, next) => {
+  try {
+    const payments = await prisma.payment.findMany({ include: { family: { include: { user: true } } }, orderBy: { createdAt: 'desc' } });
+    const rows = [
+      'id,createdAt,amount,currency,status,method,familyEmail',
+      ...payments.map((payment) => [
+        payment.id,
+        payment.createdAt.toISOString(),
+        payment.amount.toString(),
+        payment.currency,
+        payment.status,
+        payment.method,
+        `"${payment.family.user.email.replaceAll('"', '""')}"`,
+      ].join(',')),
+    ];
+    response.setHeader('Content-Type', 'text/csv');
+    response.setHeader('Content-Disposition', 'attachment; filename="payments.csv"');
+    response.send(rows.join('\n'));
+  } catch (error) { next(error); }
+});
+
+router.get('/admin/reports/payments.pdf', requireRole('SYSTEM_ADMIN'), async (_request, response, next) => {
+  try {
+    const payments = await prisma.payment.findMany({ include: { family: { include: { user: true } } }, orderBy: { createdAt: 'desc' }, take: 500 });
+    response.setHeader('Content-Type', 'application/pdf');
+    response.setHeader('Content-Disposition', 'attachment; filename="payments.pdf"');
+    const document = new PDFDocument({ margin: 36 });
+    document.pipe(response);
+    document.fontSize(18).text('Melihik Tutor - Payment Report');
+    document.moveDown();
+    payments.forEach((payment) => {
+      document.fontSize(10).text(`${payment.createdAt.toISOString()} | ${payment.family.user.email} | ${payment.amount} ${payment.currency} | ${payment.status}`);
+    });
+    document.end();
   } catch (error) { next(error); }
 });
 

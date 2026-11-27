@@ -1,52 +1,59 @@
 import { useState, type FormEvent } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Bell, CalendarDays, ChevronRight, ClipboardList, Download, GraduationCap,
   Headphones, LayoutDashboard, LogOut, Plus, Search, Settings, UserRound,
-  Users, WalletCards, BookOpen,
+  Users, WalletCards, BookOpen, Star, Send,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { api, accessToken } from '../services/api';
+import { api, downloadFile } from '../services/api';
 import { PageHeader } from '../components/PageHeader';
 import { DataPanel } from '../components/DataPanel';
 import { StatusBadge } from '../components/StatusBadge';
+import { DashboardActions } from './DashboardActions';
 
 type Module = { label: string; slug: string; endpoint: string; icon: typeof LayoutDashboard };
 
 const familyModules: Module[] = [
-  { label: 'Overview', slug: 'overview', endpoint: '/family/profile', icon: LayoutDashboard },
+  { label: 'Overview', slug: 'overview', endpoint: '/family/dashboard', icon: LayoutDashboard },
   { label: 'My Students', slug: 'students', endpoint: '/family/students', icon: Users },
   { label: 'Tutoring Requests', slug: 'requests', endpoint: '/requests', icon: ClipboardList },
-  { label: 'Lessons', slug: 'lessons', endpoint: '/requests', icon: CalendarDays },
+  { label: 'Lessons', slug: 'lessons', endpoint: '/family/lessons', icon: CalendarDays },
   { label: 'Progress Reports', slug: 'progress', endpoint: '/family/progress', icon: GraduationCap },
   { label: 'Payments', slug: 'payments', endpoint: '/family/payments', icon: WalletCards },
+  { label: 'Homework', slug: 'homework', endpoint: '/family/homework', icon: BookOpen },
+  { label: 'Reviews', slug: 'reviews', endpoint: '/family/reviews', icon: Star },
   { label: 'Notifications', slug: 'notifications', endpoint: '/notifications', icon: Bell },
   { label: 'Support', slug: 'support', endpoint: '/support/tickets', icon: Headphones },
+  { label: 'Messages', slug: 'messages', endpoint: '/conversations', icon: Send },
 ];
 
 const tutorModules: Module[] = [
-  { label: 'Overview', slug: 'overview', endpoint: '/tutor/profile', icon: LayoutDashboard },
+  { label: 'Overview', slug: 'overview', endpoint: '/tutor/dashboard', icon: LayoutDashboard },
   { label: 'My Profile', slug: 'profile', endpoint: '/tutor/profile', icon: UserRound },
+  { label: 'My Students', slug: 'students', endpoint: '/tutor/students', icon: Users },
+  { label: 'Progress Reports', slug: 'progress', endpoint: '/tutor/students', icon: GraduationCap },
   { label: 'Availability', slug: 'availability', endpoint: '/tutor/availability', icon: CalendarDays },
   { label: 'Assignments', slug: 'assignments', endpoint: '/requests', icon: ClipboardList },
-  { label: 'Lessons', slug: 'lessons', endpoint: '/requests', icon: CalendarDays },
-  { label: 'Homework', slug: 'homework', endpoint: '/requests', icon: BookOpen },
+  { label: 'Lessons', slug: 'lessons', endpoint: '/tutor/lessons', icon: CalendarDays },
+  { label: 'Homework', slug: 'homework', endpoint: '/tutor/homework', icon: BookOpen },
   { label: 'Earnings', slug: 'earnings', endpoint: '/tutor/earnings', icon: WalletCards },
   { label: 'Notifications', slug: 'notifications', endpoint: '/notifications', icon: Bell },
   { label: 'Support', slug: 'support', endpoint: '/support/tickets', icon: Headphones },
+  { label: 'Messages', slug: 'messages', endpoint: '/conversations', icon: Send },
 ];
 
 const adminModules: Module[] = [
   { label: 'Overview', slug: 'overview', endpoint: '/admin/dashboard', icon: LayoutDashboard },
   { label: 'Tutor Applications', slug: 'applications', endpoint: '/admin/tutor-applications', icon: UserRound },
-  { label: 'Families & Students', slug: 'families', endpoint: '/family/profile', icon: Users },
+  { label: 'Families & Students', slug: 'families', endpoint: '/admin/families', icon: Users },
   { label: 'Tutoring Requests', slug: 'requests', endpoint: '/requests', icon: ClipboardList },
   { label: 'Subjects', slug: 'subjects', endpoint: '/subjects', icon: BookOpen },
   { label: 'Payments', slug: 'payments', endpoint: '/admin/reports/summary', icon: WalletCards },
   { label: 'Reports & Analytics', slug: 'reports', endpoint: '/admin/reports/summary', icon: GraduationCap },
   { label: 'Support Tickets', slug: 'support', endpoint: '/support/tickets', icon: Headphones },
-  { label: 'Settings', slug: 'settings', endpoint: '/subjects', icon: Settings },
+  { label: 'Settings', slug: 'settings', endpoint: '/admin/settings', icon: Settings },
 ];
 
 function EmptyState({ text }: { text: string }) {
@@ -57,7 +64,7 @@ function EmptyState({ text }: { text: string }) {
   );
 }
 
-function JsonTable({ value }: { value: unknown }) {
+function JsonTable({ value, onDelete }: { value: unknown; onDelete?: (id: string) => void }) {
   if (value == null) return <EmptyState text="No information available yet." />;
   if (Array.isArray(value)) {
     if (value.length === 0) return <EmptyState text="No records found." />;
@@ -67,7 +74,10 @@ function JsonTable({ value }: { value: unknown }) {
       <div className="overflow-x-auto">
         <table className="w-full text-left text-sm">
           <thead className="border-b bg-forest-50/70">
-            {keys.map((key) => <th key={key} className="px-3 py-3 font-bold capitalize text-forest-950">{key.replace(/([A-Z])/g, ' $1')}</th>)}
+            <tr>
+              {keys.map((key) => <th key={key} className="px-3 py-3 font-bold capitalize text-forest-950">{key.replace(/([A-Z])/g, ' $1')}</th>)}
+              {onDelete && <th className="px-3 py-3 font-bold text-forest-950">Actions</th>}
+            </tr>
           </thead>
           <tbody>
             {value.map((row, index) => (
@@ -81,6 +91,16 @@ function JsonTable({ value }: { value: unknown }) {
                     </td>
                   );
                 })}
+                {onDelete && (
+                  <td className="px-3 py-3">
+                    <button
+                      onClick={() => onDelete(String((row as Record<string, unknown>).id))}
+                      className="font-semibold text-red-700 hover:underline"
+                    >
+                      Delete
+                    </button>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -174,6 +194,13 @@ export function Dashboard() {
   const { user, logout } = useAuth();
   const params = useParams();
   const queryClient = useQueryClient();
+  const [exportError, setExportError] = useState('');
+  const notifications = useQuery({
+    queryKey: ['dashboard-notification-count', user?.id],
+    queryFn: () => api<{ items: Array<{ readAt: string | null }> }>('/notifications?pageSize=100'),
+    refetchInterval: 30000,
+  });
+  const unreadCount = notifications.data?.data.items.filter((item) => !item.readAt).length ?? 0;
   const modules = user?.role === 'SYSTEM_ADMIN'
     ? adminModules
     : user?.role === 'TUTOR'
@@ -181,25 +208,41 @@ export function Dashboard() {
       : familyModules;
   const active = modules.find((module) => module.slug === params.module) ?? modules[0];
   const data = useQuery({
-    queryKey: ['dashboard-module', active.endpoint],
+    queryKey: ['dashboard-module', user?.id, active.endpoint],
     queryFn: () => api<unknown>(active.endpoint),
+    refetchInterval: 30000,
   });
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['dashboard-module', active.endpoint] });
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['dashboard-module', user?.id, active.endpoint] });
+
+  const deleteRecord = async (id: string) => {
+    const endpoint = user?.role === 'FAMILY'
+      ? `/family/students/${encodeURIComponent(id)}`
+      : `/admin/subjects/${encodeURIComponent(id)}`;
+    if (!window.confirm('Delete or deactivate this record?')) return;
+    try {
+      await api(endpoint, { method: 'DELETE' });
+      refresh();
+    } catch (caught) {
+      window.alert(caught instanceof Error ? caught.message : 'Could not delete the record');
+    }
+  };
 
   const downloadCsv = async () => {
-    const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000/api/v1';
-    const response = await fetch(`${base}/admin/reports/payments.csv`, {
-      headers: { Authorization: `Bearer ${accessToken()}` },
-    });
-    if (!response.ok) throw new Error('CSV download failed');
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'payments.csv';
-    link.click();
-    URL.revokeObjectURL(url);
+    setExportError('');
+    try {
+      await downloadFile('/admin/reports/payments.csv', 'payments.csv');
+    } catch (caught) {
+      setExportError(caught instanceof Error ? caught.message : 'CSV download failed');
+    }
+  };
+  const downloadPdf = async () => {
+    setExportError('');
+    try {
+      await downloadFile('/admin/reports/payments.pdf', 'payments.pdf');
+    } catch (caught) {
+      setExportError(caught instanceof Error ? caught.message : 'PDF download failed');
+    }
   };
 
   if (!user) return null;
@@ -211,6 +254,14 @@ export function Dashboard() {
       <button onClick={downloadCsv} className="flex items-center gap-2 rounded-lg border border-forest-700 px-4 py-2 font-bold text-forest-800">
         <Download size={17} /> Export CSV
       </button>
+    );
+  }
+  if (user.role === 'SYSTEM_ADMIN' && active.slug === 'reports') {
+    action = (
+      <div className="flex gap-2">
+        <button onClick={downloadCsv} className="flex items-center gap-2 rounded-lg border border-forest-700 px-4 py-2 font-bold text-forest-800"><Download size={17} /> CSV</button>
+        <button onClick={downloadPdf} className="flex items-center gap-2 rounded-lg border border-forest-700 px-4 py-2 font-bold text-forest-800"><Download size={17} /> PDF</button>
+      </div>
     );
   }
 
@@ -230,16 +281,16 @@ export function Dashboard() {
             const Icon = module.icon;
             const isActive = active.slug === module.slug;
             return (
-              <a
+              <Link
                 key={module.slug}
-                href={`/dashboard/${module.slug}`}
+                to={`/dashboard/${module.slug}`}
                 className={isActive
                   ? 'flex items-center justify-between rounded-lg bg-emerald-600 px-3 py-3 text-sm text-white shadow-lg'
                   : 'flex items-center justify-between rounded-lg px-3 py-3 text-sm text-emerald-100/70 hover:bg-white/5 hover:text-white'}
               >
                 <span className="flex items-center gap-3"><Icon size={18} />{module.label}</span>
                 {isActive && <ChevronRight size={15} />}
-              </a>
+              </Link>
             );
           })}
         </nav>
@@ -254,12 +305,17 @@ export function Dashboard() {
             <input className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-10 pr-3 text-sm outline-none focus:border-forest-600" placeholder="Search platform" />
           </div>
           <div className="ml-auto flex items-center gap-3">
-            <button className="relative grid h-10 w-10 place-items-center rounded-full border bg-white"><Bell size={18} /><span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-gold" /></button>
+            <Link to="/dashboard/notifications" aria-label={`${unreadCount} unread notifications`} className="relative grid h-10 w-10 place-items-center rounded-full border bg-white">
+              <Bell size={18} />
+              {unreadCount > 0 && <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-gold px-1 text-[10px] font-bold text-forest-950">{unreadCount}</span>}
+            </Link>
             <span className="grid h-10 w-10 place-items-center rounded-full bg-forest-100 font-bold text-forest-800">{user.fullName.charAt(0)}</span>
           </div>
         </header>
         <div className="p-5 md:p-8">
           <PageHeader title={active.label} subtitle={`${user.role.replaceAll('_', ' ').toLowerCase()} workspace`} action={action} />
+          {exportError && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{exportError}</p>}
+          <DashboardActions user={user} module={active.slug} value={data.data?.data} onSaved={refresh} />
           {active.slug === 'overview' && data.isSuccess && (
             <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
               {Object.entries(data.data.data as Record<string, unknown>).slice(0, 4).map(([key, value]) => (
@@ -273,7 +329,16 @@ export function Dashboard() {
           <DataPanel>
             {data.isLoading && <div className="grid min-h-52 place-items-center text-slate-500">Loading {active.label.toLowerCase()}...</div>}
             {data.isError && <div className="rounded-lg bg-red-50 p-4 text-red-700">{data.error.message}</div>}
-            {data.isSuccess && <JsonTable value={data.data.data} />}
+            {data.isSuccess && (
+              <JsonTable
+                value={data.data.data && typeof data.data.data === 'object' && 'items' in data.data.data
+                  ? (data.data.data as { items: unknown[] }).items
+                  : data.data.data}
+                onDelete={(user.role === 'FAMILY' && active.slug === 'students') || (user.role === 'SYSTEM_ADMIN' && active.slug === 'subjects')
+                  ? deleteRecord
+                  : undefined}
+              />
+            )}
           </DataPanel>
         </div>
       </section>

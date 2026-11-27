@@ -45,6 +45,12 @@ enum RequestStatus {
   UNDER_REVIEW
   MATCHING
   ASSIGNED
+  AWAITING_TUTOR_ASSIGNMENT
+  TUTOR_PROPOSED
+  AWAITING_FAMILY_CONFIRMATION
+  APPROVED
+  PAYMENT_PENDING
+  CONFIRMED
   IN_PROGRESS
   COMPLETED
   CANCELLED
@@ -65,9 +71,12 @@ enum EngagementStatus {
 }
 enum LessonStatus {
   SCHEDULED
+  CONFIRMED
   IN_PROGRESS
   COMPLETED
   CANCELLED
+  MISSED
+  RESCHEDULED
 }
 enum AttendanceStatus {
   PRESENT
@@ -193,6 +202,9 @@ model Tutor {
   experienceYears       Int?
   hourlyRate            Decimal?                @db.Decimal(12, 2)
   preferredLocation     String?
+  profilePhotoStorageKey String?
+  teachingLanguages     String[]                @default([])
+  gradeLevels           String[]                @default([])
   applicationStatus     TutorApplicationStatus @default(DRAFT)
   user                  User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
   qualifications        TutorQualification[]
@@ -206,6 +218,7 @@ model Tutor {
   reviews               Review[]
   engagements           TutoringEngagement[]
   progressReports       ProgressReport[]
+  preferredRequests     TutoringRequest[]
   createdAt             DateTime                @default(now())
   updatedAt             DateTime                @updatedAt
   @@index([applicationStatus, city])
@@ -274,6 +287,8 @@ model TutorAvailability {
 model Subject {
   id       String          @id @default(cuid())
   name     String          @unique
+  category String?
+  description String?
   active   Boolean         @default(true)
   tutors   TutorSubject[]
   students StudentSubject[]
@@ -314,6 +329,14 @@ model TutoringRequest {
   goals          String?
   preferredLocation String?
   preferredStart DateTime?
+  preferredTutorId String?
+  preferredDays String[]       @default([])
+  preferredTime String?
+  sessionsPerWeek Int?
+  lessonDuration Int?
+  additionalRequirements String?
+  internalNotes String?
+  preferredTutor Tutor? @relation(fields: [preferredTutorId], references: [id])
   family         Family        @relation(fields: [familyId], references: [id])
   student        Student       @relation(fields: [studentId], references: [id])
   subject        Subject       @relation(fields: [subjectId], references: [id])
@@ -369,6 +392,10 @@ model Lesson {
   scheduledEnd  DateTime
   status        LessonStatus @default(SCHEDULED)
   location      String?
+  subjectId     String?
+  topicsCovered String?
+  performance   String?
+  rescheduleReason String?
   engagement    TutoringEngagement @relation(fields: [engagementId], references: [id], onDelete: Cascade)
   attendance    Attendance?
   note          LessonNote?
@@ -439,6 +466,13 @@ model ProgressReport {
   summary     String
   strengths   String?
   improvements String?
+  reportingPeriod String?
+  topicsCovered String?
+  homeworkCompletion String?
+  attendanceSummary String?
+  performanceAssessment String?
+  recommendations String?
+  nextObjectives String?
   student     Student  @relation(fields: [studentId], references: [id])
   tutor       Tutor    @relation(fields: [tutorId], references: [id])
   createdAt   DateTime @default(now())

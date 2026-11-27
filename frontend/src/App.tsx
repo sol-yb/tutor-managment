@@ -1,5 +1,5 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
-import { Link, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Link, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, BookOpen, CheckCircle2, GraduationCap, Menu, Search, ShieldCheck, Star, Users, X } from 'lucide-react';
 import { api } from './services/api';
@@ -63,6 +63,11 @@ function PublicLayout({ children }: { children: ReactNode }) {
 function HomePage() {
   const subjects = useQuery({ queryKey: ['subjects'], queryFn: () => api<Array<{ id: string; name: string }>>('/subjects') });
   const tutors = useQuery({ queryKey: ['public-tutors'], queryFn: () => api<{ items: Array<{ id: string; user: { fullName: string }; city?: string; hourlyRate?: string; biography?: string }> }>('/tutors?pageSize=3') });
+  const stats = useQuery({
+    queryKey: ['public-stats'],
+    queryFn: () => api<{ approvedTutors: number; families: number; students: number; completedLessons: number }>('/public/stats'),
+    refetchInterval: 30000,
+  });
   return (
     <PublicLayout>
       <section className="overflow-hidden bg-forest-950 text-white">
@@ -77,8 +82,13 @@ function HomePage() {
             </div>
           </div>
           <div className="grid grid-cols-2 gap-4">
-            {[['500+', 'Verified Tutors'], ['1,200+', 'Families'], ['25+', 'Subjects'], ['98%', 'Success Rate']].map(([value, label]) => (
-              <div key={label} className="rounded-2xl border border-white/10 bg-white/[0.07] p-6"><b className="text-3xl text-gold">{value}</b><p className="mt-2 text-sm text-emerald-100/70">{label}</p></div>
+            {[
+              [stats.data?.data.approvedTutors, 'Verified Tutors'],
+              [stats.data?.data.families, 'Families'],
+              [subjects.data?.data.length, 'Subjects'],
+              [stats.data?.data.completedLessons, 'Completed Lessons'],
+            ].map(([value, label]) => (
+              <div key={label} className="rounded-2xl border border-white/10 bg-white/[0.07] p-6"><b className="text-3xl text-gold">{value ?? '—'}</b><p className="mt-2 text-sm text-emerald-100/70">{label}</p></div>
             ))}
           </div>
         </div>
@@ -199,9 +209,10 @@ function BecomeTutorPage() {
 
 function TutorsPage() {
   const [search, setSearch] = useState('');
+  const { user } = useAuth();
   const tutors = useQuery({
     queryKey: ['tutors', search],
-    queryFn: () => api<{ items: Array<{ id: string; user: { fullName: string }; city?: string; hourlyRate?: string; biography?: string }> }>(`/tutors${search ? `?search=${encodeURIComponent(search)}` : ''}`),
+    queryFn: () => api<{ items: Array<{ id: string; user: { fullName: string }; city?: string; hourlyRate?: string; biography?: string; subjects: Array<{ subject: { name: string } }> }> }>(`/tutors${search ? `?search=${encodeURIComponent(search)}` : ''}`),
   });
   return (
     <PublicLayout>
@@ -219,7 +230,8 @@ function TutorsPage() {
                 <div><h2 className="font-bold text-forest-950">{tutor.user.fullName}</h2><p className="text-sm text-slate-500">{tutor.city ?? 'Location not set'}</p></div>
               </div>
               <p className="mt-5 min-h-16 text-sm leading-6 text-slate-600">{tutor.biography ?? 'Verified home tutor ready to support your learning goals.'}</p>
-              <Link to="/register" className="mt-5 flex items-center justify-between border-t pt-4 font-bold text-forest-700">Request this tutor <ArrowRight size={17} /></Link>
+              <p className="mt-2 text-sm text-slate-500">{tutor.subjects.map(({ subject }) => subject.name).join(', ') || 'Subjects not listed'}</p>
+              <Link to={user?.role === 'FAMILY' ? `/dashboard/requests?preferredTutorId=${encodeURIComponent(tutor.id)}` : '/register'} className="mt-5 flex items-center justify-between border-t pt-4 font-bold text-forest-700">Request this tutor <ArrowRight size={17} /></Link>
             </article>
           ))}
         </div>
@@ -230,16 +242,49 @@ function TutorsPage() {
 
 function ContactPage() {
   const [sent, setSent] = useState(false);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const { user } = useAuth();
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError('');
+    setLoading(true);
+    const form = new FormData(event.currentTarget);
+    try {
+      await api('/support/tickets', {
+        method: 'POST',
+        body: JSON.stringify({
+          category: 'OTHER',
+          subject: String(form.get('subject')),
+          description: String(form.get('description')),
+        }),
+      });
+      setSent(true);
+      (event.target as HTMLFormElement).reset();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not submit your message');
+    } finally {
+      setLoading(false);
+    }
+  };
   return (
     <PublicLayout>
       <PageHero eyebrow="CONTACT" title="We are ready to help." text="Send a message to the Melihik Tutor support team." />
       <section className="mx-auto max-w-3xl px-5 py-16 lg:px-8">
-        <form className="rounded-2xl bg-white p-7 shadow-card" onSubmit={(event) => { event.preventDefault(); setSent(true); }}>
-          <div className="grid gap-4 md:grid-cols-2"><input className="rounded-lg border p-3" required placeholder="Full name" /><input className="rounded-lg border p-3" required type="email" placeholder="Email address" /></div>
-          <textarea className="mt-4 min-h-36 w-full rounded-lg border p-3" required placeholder="How can we help?" />
-          <button className="mt-4 rounded-lg bg-forest-900 px-5 py-3 font-bold text-white">Send message</button>
-          {sent && <p className="mt-4 font-medium text-forest-700">Thank you. Our team will respond shortly.</p>}
-        </form>
+        {user ? (
+          <form className="rounded-2xl bg-white p-7 shadow-card" onSubmit={submit}>
+            <label className="block text-sm font-bold">Subject<input name="subject" className="mt-2 w-full rounded-lg border p-3" required minLength={2} /></label>
+            <label className="mt-4 block text-sm font-bold">How can we help?<textarea name="description" className="mt-2 min-h-36 w-full rounded-lg border p-3" required minLength={10} /></label>
+            <button disabled={loading} className="mt-4 rounded-lg bg-forest-900 px-5 py-3 font-bold text-white disabled:opacity-60">{loading ? 'Sending...' : 'Send message'}</button>
+            {sent && <p className="mt-4 font-medium text-forest-700">Your support ticket was saved. You can follow it from your dashboard.</p>}
+            {error && <p role="alert" className="mt-4 text-red-600">{error}</p>}
+          </form>
+        ) : (
+          <div className="rounded-2xl bg-white p-7 shadow-card">
+            <p>Sign in to send a message to the support team and track the response.</p>
+            <Link to="/login" className="mt-4 inline-block rounded-lg bg-forest-900 px-5 py-3 font-bold text-white">Sign in to contact support</Link>
+          </div>
+        )}
       </section>
     </PublicLayout>
   );
@@ -248,7 +293,7 @@ function ContactPage() {
 function AuthPage({ register = false }: { register?: boolean }) {
   const navigate = useNavigate();
   const { login } = useAuth();
-  const [form, setForm] = useState({ fullName: '', email: '', password: '', role: 'FAMILY' as 'FAMILY' | 'TUTOR' });
+  const [form, setForm] = useState({ fullName: '', email: '', phone: '', password: '', role: 'FAMILY' as 'FAMILY' | 'TUTOR' });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const submit = async (event: FormEvent) => {
@@ -282,6 +327,7 @@ function AuthPage({ register = false }: { register?: boolean }) {
           {register && (
             <>
               <label className="mt-5 block text-sm font-bold text-slate-700">Full name<input className="mt-2 w-full rounded-lg border border-slate-200 px-3 py-3 outline-none focus:border-forest-600" required value={form.fullName} onChange={(event) => setForm({ ...form, fullName: event.target.value })} /></label>
+              <label className="mt-3 block text-sm font-bold text-slate-700">Phone number<input type="tel" className="mt-2 w-full rounded-lg border border-slate-200 px-3 py-3 outline-none focus:border-forest-600" value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} /></label>
               <label className="mt-3 block text-sm font-bold text-slate-700">Account type<select className="mt-2 w-full rounded-lg border border-slate-200 px-3 py-3" value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value as 'FAMILY' | 'TUTOR' })}><option value="FAMILY">Family</option><option value="TUTOR">Tutor</option></select></label>
             </>
           )}
@@ -289,7 +335,83 @@ function AuthPage({ register = false }: { register?: boolean }) {
           <label className="mt-3 block text-sm font-bold text-slate-700">Password<input type="password" className="mt-2 w-full rounded-lg border border-slate-200 px-3 py-3 outline-none focus:border-forest-600" required minLength={register ? 12 : 8} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} /></label>
           {error && <p className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
           <button disabled={loading} className="mt-5 w-full rounded-lg bg-forest-900 py-3 font-bold text-white disabled:opacity-60">{loading ? 'Please wait...' : register ? 'Create account' : 'Sign in'}</button>
+          {!register && <Link to="/forgot-password" className="mt-3 block text-center text-sm font-bold text-forest-700">Forgot password?</Link>}
           <p className="mt-5 text-center text-sm text-slate-500">{register ? 'Already have an account?' : 'New to Melihik Tutor?'} <Link to={register ? '/login' : '/register'} className="font-bold text-forest-700">{register ? 'Sign in' : 'Create account'}</Link></p>
+        </form>
+      </main>
+    </PublicLayout>
+  );
+}
+
+function VerifyEmailPage() {
+  const [searchParams] = useSearchParams();
+  const [message, setMessage] = useState('Verifying your email...');
+  const [error, setError] = useState('');
+  const verified = useRef(false);
+  const token = searchParams.get('token');
+
+  useEffect(() => {
+    if (verified.current) return;
+    verified.current = true;
+    if (!token) {
+      setError('The verification link is missing its token.');
+      return;
+    }
+    api('/auth/verify-email/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    })
+      .then((response) => setMessage(response.message))
+      .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : 'Email verification failed'));
+  }, [token]);
+
+  return (
+    <PublicLayout>
+      <main className="mx-auto max-w-xl px-5 py-20">
+        <section className="rounded-2xl bg-white p-8 text-center shadow-card">
+          <h1 className="text-2xl font-bold text-forest-950">Email verification</h1>
+          <p className="mt-4 text-slate-600">{error || message}</p>
+          <Link to="/login" className="mt-6 inline-block rounded-lg bg-forest-900 px-5 py-3 font-bold text-white">Continue to sign in</Link>
+        </section>
+      </main>
+    </PublicLayout>
+  );
+}
+
+function ForgotPasswordPage() {
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setLoading(true);
+    setError('');
+    try {
+      const response = await api('/auth/password-reset/request', {
+        method: 'POST',
+        body: JSON.stringify({ email: form.get('email') }),
+      });
+      setSent(true);
+      setError('');
+      (event.target as HTMLFormElement).reset();
+      if (!response.success) setError(response.message);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Password reset request failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <PublicLayout>
+      <main className="mx-auto max-w-md px-5 py-20">
+        <form onSubmit={submit} className="rounded-2xl bg-white p-7 shadow-card">
+          <h1 className="text-2xl font-bold text-forest-950">Reset your password</h1>
+          <p className="mt-2 text-sm text-slate-600">We’ll email a reset link if the account exists.</p>
+          <input name="email" type="email" required className="mt-5 w-full rounded-lg border p-3" placeholder="Email address" />
+          <button disabled={loading} className="mt-4 w-full rounded-lg bg-forest-900 p-3 font-bold text-white">{loading ? 'Sending...' : 'Send reset link'}</button>
+          {sent && <p className="mt-4 text-forest-700">If the account exists, reset instructions were sent.</p>}
+          {error && <p role="alert" className="mt-4 text-red-600">{error}</p>}
         </form>
       </main>
     </PublicLayout>
@@ -323,7 +445,8 @@ function ResetPasswordPage() {
 }
 
 function ProtectedDashboard() {
-  const { user } = useAuth();
+  const { user, ready } = useAuth();
+  if (!ready) return <div className="grid min-h-screen place-items-center text-slate-500">Checking your session...</div>;
   if (!user) return <Navigate to="/login" replace />;
   return <Dashboard />;
 }
@@ -341,6 +464,9 @@ export function App() {
       <Route path="/login" element={<AuthPage />} />
       <Route path="/register" element={<AuthPage register />} />
       <Route path="/reset-password" element={<ResetPasswordPage />} />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/verify-email" element={<VerifyEmailPage />} />
+      <Route path="/family/payments" element={<Navigate to="/dashboard/payments" replace />} />
       <Route path="/dashboard" element={<ProtectedDashboard />} />
       <Route path="/dashboard/:module" element={<ProtectedDashboard />} />
       <Route path="*" element={<Navigate to="/" replace />} />

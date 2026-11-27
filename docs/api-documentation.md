@@ -22,15 +22,27 @@ The backend API is versioned under `/api/v1`. Swagger UI is available at `/api/d
 
 ## Family
 
-- Family profile, student CRUD, payments, progress, requests, and reviews.
+- `GET /api/v1/family/dashboard` returns live family counts.
+- `GET/PUT /api/v1/family/profile`
+- `GET/POST/PUT/DELETE /api/v1/family/students`
+- `GET /api/v1/family/lessons`, `/api/v1/family/homework`, `/api/v1/family/progress`, and `/api/v1/family/reviews`
+- `GET /api/v1/requests`, `POST /api/v1/requests`, and `PUT /api/v1/requests/:id/family-confirmation`
+- `GET /api/v1/family/payments` and `POST /api/v1/payments/initialize`
+- `GET /api/v1/notifications`, `GET /api/v1/conversations`, and `GET /api/v1/support/tickets`
 
 ## Tutor
 
-- Profile, application submission, private document upload/download, lessons, attendance, homework, progress reports, and earnings.
+- `GET /api/v1/tutor/dashboard` returns live tutor counts.
+- `GET/PUT /api/v1/tutor/profile`, `GET/PUT /api/v1/tutor/availability`, and `POST /api/v1/tutor/application/submit`
+- `POST /api/v1/tutor/documents`, `GET /api/v1/tutor/documents/:id/download`
+- `GET /api/v1/tutor/students`, `GET /api/v1/tutor/lessons`, `GET /api/v1/tutor/homework`, and `GET /api/v1/tutor/earnings`
+- Tutor actions include assignment responses, lesson scheduling and attendance, homework assignment/grading, and progress report creation.
 
 ## Administrator
 
-- Dashboard, tutor application review, subject management, assignments, support ticket management, settings, and reports.
+- `GET /api/v1/admin/dashboard`, `GET /api/v1/admin/families`, and `GET /api/v1/admin/tutor-applications`
+- Subject and grade-level management, tutoring request assignment, and tutor application decisions.
+- `GET/PUT /api/v1/admin/settings`, support ticket status management, and financial reports/exports.
 
 All protected endpoints require `Authorization: Bearer <access-token>`. Refresh sessions use secure HTTP-only cookies. Mutating family and tutor requests enforce ownership on the backend.
 

@@ -57,7 +57,7 @@ router.post('/register', async (request, response, next) => {
       return created;
     });
     await issueRefreshSession(response, user.id);
-    await sendEmail(input.email, 'Verify your Melihik Tutor email', `${env.BACKEND_URL}/api/v1/auth/verify-email/confirm?token=${verification}`);
+    await sendEmail(input.email, 'Verify your Melihik Tutor email', `${env.FRONTEND_ORIGIN}/verify-email?token=${verification}`);
     response.status(201).json({
       success: true,
       message: 'Registration successful',

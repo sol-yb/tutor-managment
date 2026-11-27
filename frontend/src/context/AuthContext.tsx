@@ -1,4 +1,5 @@
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { api, setAccessToken } from '../services/api';
 
 export type AuthUser = {
   id: string;
@@ -9,6 +10,7 @@ export type AuthUser = {
 
 type AuthContextValue = {
   user: AuthUser | null;
+  ready: boolean;
   login: (token: string, user: AuthUser) => void;
   logout: () => void;
 };
@@ -16,21 +18,38 @@ type AuthContextValue = {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<AuthUser | null>(() => {
-    const saved = localStorage.getItem('melihik_user');
-    return saved ? JSON.parse(saved) as AuthUser : null;
-  });
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    api<AuthUser>('/auth/me')
+      .then((response) => {
+        if (active) setUser(response.data);
+      })
+      .catch(() => {
+        if (active) setUser(null);
+      })
+      .finally(() => {
+        if (active) setReady(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const login = (token: string, nextUser: AuthUser) => {
-    localStorage.setItem('melihik_access_token', token);
-    localStorage.setItem('melihik_user', JSON.stringify(nextUser));
+    setAccessToken(token);
     setUser(nextUser);
   };
   const logout = () => {
-    localStorage.removeItem('melihik_access_token');
-    localStorage.removeItem('melihik_user');
+    void api('/auth/logout').catch((error: unknown) => {
+      console.error('Could not revoke the server session during logout', error);
+    });
+    setAccessToken(null);
     setUser(null);
   };
-  return <AuthContext.Provider value={{ user, login, logout }}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{ user, ready, login, logout }}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {
