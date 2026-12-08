@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import { api } from '../services/api';
+import { api, downloadFile } from '../services/api';
 import type { AuthUser } from '../context/AuthContext';
 
 type Field = {
@@ -104,6 +104,11 @@ function FamilyRequestForm({ onSaved }: { onSaved: () => void }) {
       goals: String(form.get('goals') || '') || undefined,
       preferredLocation: String(form.get('preferredLocation') || '') || undefined,
       preferredStart: preferredStart ? new Date(preferredStart).toISOString() : undefined,
+      preferredDays: form.getAll('preferredDays'),
+      preferredTime: String(form.get('preferredTime') || '') || undefined,
+      sessionsPerWeek: form.get('sessionsPerWeek') ? Number(form.get('sessionsPerWeek')) : undefined,
+      lessonDuration: form.get('lessonDuration') ? Number(form.get('lessonDuration')) : undefined,
+      additionalRequirements: String(form.get('additionalRequirements') || '') || undefined,
     };
     setSaving(true);
     setError('');
@@ -129,6 +134,16 @@ function FamilyRequestForm({ onSaved }: { onSaved: () => void }) {
         <label className="text-sm font-semibold">Preferred start<input name="preferredStart" type="datetime-local" className="mt-1 w-full rounded-lg border p-3" /></label>
         <label className="text-sm font-semibold">Preferred location<input name="preferredLocation" className="mt-1 w-full rounded-lg border p-3" /></label>
         <label className="text-sm font-semibold md:col-span-2">Learning goals<textarea name="goals" className="mt-1 min-h-20 w-full rounded-lg border p-3" /></label>
+        <label className="text-sm font-semibold">Sessions per week<input name="sessionsPerWeek" type="number" min="1" max="7" className="mt-1 w-full rounded-lg border p-3" /></label>
+        <label className="text-sm font-semibold">Lesson duration (minutes)<input name="lessonDuration" type="number" min="1" max="480" className="mt-1 w-full rounded-lg border p-3" /></label>
+        <label className="text-sm font-semibold">Preferred time<input name="preferredTime" type="time" className="mt-1 w-full rounded-lg border p-3" /></label>
+        <fieldset className="md:col-span-2">
+          <legend className="text-sm font-semibold">Preferred days</legend>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map((day) => <label key={day} className="rounded-lg border px-3 py-2 text-sm"><input name="preferredDays" type="checkbox" value={day} className="mr-2" />{day}</label>)}
+          </div>
+        </fieldset>
+        <label className="text-sm font-semibold md:col-span-2">Additional requirements<textarea name="additionalRequirements" className="mt-1 min-h-20 w-full rounded-lg border p-3" /></label>
       </div>
       {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
       <button disabled={saving || students.isLoading || subjects.isLoading} className="mt-4 rounded-lg bg-forest-900 px-4 py-2 font-bold text-white disabled:opacity-60">{saving ? 'Submitting...' : 'Submit request'}</button>
@@ -137,20 +152,61 @@ function FamilyRequestForm({ onSaved }: { onSaved: () => void }) {
 }
 
 function ApplicationActions({ value, onSaved }: { value: unknown; onSaved: () => void }) {
+  type History = { id: string; status: string; reason: string | null; createdAt: string };
+  type Application = {
+    id: string;
+    status: string;
+    tutor: {
+      user: { fullName: string; email: string; phone: string | null };
+      address: string | null;
+      city: string | null;
+      preferredLocation: string | null;
+      experienceYears: number | null;
+      hourlyRate: string | number | null;
+      biography: string | null;
+      teachingMethodology: string | null;
+      teachingLanguages: string[];
+      gradeLevels: string[];
+      subjects: Array<{ subject: { name: string } }>;
+      qualifications: Array<{ id: string; institution: string; degree: string; fieldOfStudy: string | null; graduationYear: number | null; additionalInfo: string | null }>;
+      documents?: Array<{ id: string; fileName: string; type: string }>;
+    };
+  };
   const [error, setError] = useState('');
-  const items = (value as { items?: Array<{ id: string; status: string; tutor: { user: { fullName: string } } }> } | null)?.items ?? [];
+  const [notice, setNotice] = useState('');
+  const [history, setHistory] = useState<Record<string, History[]>>({});
+  const items = (value as { items?: Application[] } | null)?.items ?? [];
   if (!items.length) return null;
 
   const update = async (form: FormData, id: string) => {
     setError('');
+    setNotice('');
     try {
-      await api(`/admin/tutor-applications/${encodeURIComponent(id)}/status`, {
+      const response = await api(`/admin/tutor-applications/${encodeURIComponent(id)}/status`, {
         method: 'PUT',
         body: JSON.stringify({ status: form.get('status'), reason: form.get('reason') || undefined }),
       });
+      setNotice(response.message);
       onSaved();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Could not update application');
+    }
+  };
+  const loadHistory = async (id: string) => {
+    setError('');
+    try {
+      const response = await api<History[]>(`/admin/tutor-applications/${encodeURIComponent(id)}/history`);
+      setHistory((current) => ({ ...current, [id]: response.data }));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not load application history');
+    }
+  };
+  const downloadDocument = async (document: { id: string; fileName: string }) => {
+    setError('');
+    try {
+      await downloadFile(`/tutor/documents/${encodeURIComponent(document.id)}/download`, document.fileName);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not download application document');
     }
   };
 
@@ -159,14 +215,42 @@ function ApplicationActions({ value, onSaved }: { value: unknown; onSaved: () =>
       <h2 className="font-bold text-forest-950">Review tutor applications</h2>
       <div className="mt-4 space-y-3">
         {items.map((item) => (
-          <form key={item.id} onSubmit={(event) => { event.preventDefault(); void update(new FormData(event.currentTarget), item.id); }} className="flex flex-wrap items-end gap-3 rounded-xl border p-3">
-            <div className="mr-auto min-w-48"><b>{item.tutor.user.fullName}</b><p className="text-xs text-slate-500">{item.status}</p></div>
-            <select name="status" defaultValue="UNDER_REVIEW" className="rounded-lg border p-2"><option value="UNDER_REVIEW">Under review</option><option value="ADDITIONAL_INFORMATION_REQUIRED">Request information</option><option value="APPROVED">Approve</option><option value="REJECTED">Reject</option><option value="SUSPENDED">Suspend</option></select>
-            <input name="reason" placeholder="Review note" className="rounded-lg border p-2" />
-            <button className="rounded-lg bg-forest-900 px-3 py-2 text-sm font-bold text-white">Update</button>
-          </form>
+          <div key={item.id} className="rounded-xl border p-3">
+            <form onSubmit={(event) => { event.preventDefault(); void update(new FormData(event.currentTarget), item.id); }} className="flex flex-wrap items-end gap-3">
+              <div className="mr-auto min-w-48"><b>{item.tutor.user.fullName}</b><p className="text-xs text-slate-500">{item.status}</p></div>
+              <select name="status" defaultValue={item.status === 'SUBMITTED' ? 'UNDER_REVIEW' : item.status} className="rounded-lg border p-2"><option value="UNDER_REVIEW">Under review</option><option value="ADDITIONAL_INFORMATION_REQUIRED">Request information</option><option value="APPROVED">Approve</option><option value="REJECTED">Reject</option><option value="SUSPENDED">Suspend</option></select>
+              <input name="reason" placeholder="Review note" className="rounded-lg border p-2" />
+              <button className="rounded-lg bg-forest-900 px-3 py-2 text-sm font-bold text-white">Update</button>
+            </form>
+            <div className="mt-3 grid gap-2 rounded-lg bg-slate-50 p-3 text-sm text-slate-700 md:grid-cols-2">
+              <p><b>Email:</b> {item.tutor.user.email}</p>
+              <p><b>Phone:</b> {item.tutor.user.phone || 'Not provided'}</p>
+              <p><b>City:</b> {item.tutor.city || 'Not provided'}</p>
+              <p><b>Address:</b> {item.tutor.address || 'Not provided'}</p>
+              <p><b>Preferred location:</b> {item.tutor.preferredLocation || 'Not provided'}</p>
+              <p><b>Experience:</b> {item.tutor.experienceYears ?? 'Not provided'} years</p>
+              <p><b>Hourly rate:</b> {item.tutor.hourlyRate ?? 'Not provided'}</p>
+              <p><b>Teaching languages:</b> {item.tutor.teachingLanguages.join(', ') || 'Not provided'}</p>
+              <p><b>Subjects:</b> {item.tutor.subjects.map(({ subject }) => subject.name).join(', ') || 'Not provided'}</p>
+              <p><b>Grade levels:</b> {item.tutor.gradeLevels.join(', ') || 'Not provided'}</p>
+              <p className="md:col-span-2"><b>Biography:</b> {item.tutor.biography || 'Not provided'}</p>
+              <p className="md:col-span-2"><b>Teaching methodology:</b> {item.tutor.teachingMethodology || 'Not provided'}</p>
+              <div className="md:col-span-2">
+                <b>Qualifications:</b>
+                {item.tutor.qualifications.length
+                  ? <ul className="ml-5 list-disc">{item.tutor.qualifications.map((qualification) => <li key={qualification.id}>{qualification.degree} — {qualification.institution}{qualification.fieldOfStudy ? ` · ${qualification.fieldOfStudy}` : ''}{qualification.graduationYear ? ` · ${qualification.graduationYear}` : ''}{qualification.additionalInfo ? ` · ${qualification.additionalInfo}` : ''}</li>)}</ul>
+                  : <span> Not provided</span>}
+              </div>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {item.tutor.documents?.map((document) => <button key={document.id} onClick={() => void downloadDocument(document)} className="rounded-lg border px-3 py-2 text-xs font-bold">{document.type}: {document.fileName}</button>)}
+              <button onClick={() => void loadHistory(item.id)} className="rounded-lg border px-3 py-2 text-xs font-bold">View status history</button>
+            </div>
+            {history[item.id]?.map((entry) => <p key={entry.id} className="mt-2 text-sm text-slate-600">{entry.status} · {new Date(entry.createdAt).toLocaleString()}{entry.reason ? ` · ${entry.reason}` : ''}</p>)}
+          </div>
         ))}
       </div>
+      {notice && <p role="status" className="mt-3 text-sm text-forest-700">{notice}</p>}
       {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
     </section>
   );
@@ -204,6 +288,77 @@ function TutorDocumentForm({ onSaved }: { onSaved: () => void }) {
   );
 }
 
+function TutorQualificationsEditor({ value, onSaved }: { value: unknown; onSaved: () => void }) {
+  type Qualification = { id: string; institution: string; degree: string; fieldOfStudy: string | null; graduationYear: number | null; additionalInfo: string | null };
+  const qualifications = (value as { qualifications?: Qualification[] } | null)?.qualifications ?? [];
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const save = async (event: FormEvent<HTMLFormElement>, id?: string) => {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    const payload = {
+      institution: form.get('institution'),
+      degree: form.get('degree'),
+      fieldOfStudy: form.get('fieldOfStudy') || undefined,
+      graduationYear: form.get('graduationYear') ? Number(form.get('graduationYear')) : null,
+      additionalInfo: form.get('additionalInfo') || undefined,
+    };
+    const errorKey = id ?? 'new';
+    setErrors((current) => ({ ...current, [errorKey]: '' }));
+    try {
+      await api(id ? `/tutor/qualifications/${encodeURIComponent(id)}` : '/tutor/qualifications', {
+        method: id ? 'PUT' : 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (!id) formElement.reset();
+      onSaved();
+    } catch (caught) {
+      setErrors((current) => ({ ...current, [errorKey]: caught instanceof Error ? caught.message : 'Could not save qualification' }));
+    }
+  };
+  const remove = async (id: string) => {
+    setErrors((current) => ({ ...current, [id]: '' }));
+    try {
+      await api(`/tutor/qualifications/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      onSaved();
+    } catch (caught) {
+      setErrors((current) => ({ ...current, [id]: caught instanceof Error ? caught.message : 'Could not remove qualification' }));
+    }
+  };
+  const fields = (qualification?: Qualification) => <>
+    <input name="institution" required minLength={2} defaultValue={qualification?.institution ?? ''} placeholder="Institution" className="rounded-lg border p-3" />
+    <input name="degree" required minLength={2} defaultValue={qualification?.degree ?? ''} placeholder="Degree or certificate" className="rounded-lg border p-3" />
+    <input name="fieldOfStudy" defaultValue={qualification?.fieldOfStudy ?? ''} placeholder="Field of study" className="rounded-lg border p-3" />
+    <input name="graduationYear" type="number" min="1900" max={new Date().getFullYear() + 10} defaultValue={qualification?.graduationYear ?? ''} placeholder="Graduation year" className="rounded-lg border p-3" />
+    <input name="additionalInfo" defaultValue={qualification?.additionalInfo ?? ''} placeholder="Additional information" className="rounded-lg border p-3 md:col-span-2" />
+  </>;
+  return (
+    <section className="mb-5 rounded-2xl bg-white p-5 shadow-card">
+      <h2 className="font-bold text-forest-950">Education and qualifications</h2>
+      <form onSubmit={(event) => void save(event)} className="mt-4 grid gap-3 md:grid-cols-2">
+        {fields()}
+        {errors.new && <p role="alert" className="text-sm text-red-700 md:col-span-2">{errors.new}</p>}
+        <button className="w-fit rounded-lg bg-forest-900 px-4 py-2 font-bold text-white">Add qualification</button>
+      </form>
+      <div className="mt-5 space-y-4">
+        {qualifications.map((qualification) => (
+          <div key={qualification.id} className="border-t pt-4">
+            <form onSubmit={(event) => void save(event, qualification.id)} className="grid gap-3 md:grid-cols-2">
+              {fields(qualification)}
+              <div className="flex flex-wrap gap-2 md:col-span-2">
+                <button className="rounded-lg border px-3 py-2 text-sm font-bold">Save qualification</button>
+                <button type="button" onClick={() => void remove(qualification.id)} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-bold text-red-700">Remove</button>
+              </div>
+              {errors[qualification.id] && <p role="alert" className="text-sm text-red-700 md:col-span-2">{errors[qualification.id]}</p>}
+            </form>
+          </div>
+        ))}
+        {!qualifications.length && <p className="text-sm text-slate-600">No qualifications recorded yet.</p>}
+      </div>
+    </section>
+  );
+}
+
 function SettingsEditor({ value, onSaved }: { value: unknown; onSaved: () => void }) {
   const [error, setError] = useState('');
   const items = Array.isArray(value) ? value as Array<{ key: string; value: string }> : [];
@@ -233,6 +388,109 @@ function SettingsEditor({ value, onSaved }: { value: unknown; onSaved: () => voi
         <button className="rounded-lg bg-forest-900 px-4 py-2 font-bold text-white">Save setting</button>
       </form>
       {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
+    </section>
+  );
+}
+
+function CurrentTermsActions({ value, onSaved }: { value: unknown; onSaved: () => void }) {
+  type Document = { id: string; type: string; version: string; title: string; content: string; acceptedAt: string | null };
+  const documents = Array.isArray(value) ? value as Document[] : [];
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const accept = async (id: string) => {
+    setErrors((current) => ({ ...current, [id]: '' }));
+    try {
+      await api('/terms/accept', { method: 'POST', body: JSON.stringify({ documentId: id }) });
+      onSaved();
+    } catch (caught) {
+      setErrors((current) => ({ ...current, [id]: caught instanceof Error ? caught.message : 'Could not accept terms' }));
+    }
+  };
+  return (
+    <section className="mb-5 space-y-4">
+      {!documents.length && <div className="rounded-2xl bg-white p-5 text-sm text-slate-600 shadow-card">No current terms have been published by the platform administrator.</div>}
+      {documents.map((document) => (
+        <article key={document.id} className="rounded-2xl bg-white p-5 shadow-card">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div><p className="text-xs font-bold uppercase text-forest-700">{document.type} · Version {document.version}</p><h2 className="mt-1 text-lg font-bold text-forest-950">{document.title}</h2></div>
+            {document.acceptedAt
+              ? <span className="rounded-full bg-forest-100 px-3 py-1 text-sm font-bold text-forest-800">Accepted {new Date(document.acceptedAt).toLocaleDateString()}</span>
+              : <button onClick={() => void accept(document.id)} className="rounded-lg bg-forest-900 px-4 py-2 text-sm font-bold text-white">Accept</button>}
+          </div>
+          <div className="mt-4 whitespace-pre-wrap rounded-lg bg-slate-50 p-4 text-sm leading-6 text-slate-700">{document.content}</div>
+          {errors[document.id] && <p role="alert" className="mt-3 text-sm text-red-700">{errors[document.id]}</p>}
+        </article>
+      ))}
+    </section>
+  );
+}
+
+function AdminTermsActions({ value, onSaved }: { value: unknown; onSaved: () => void }) {
+  type Document = { id: string; type: string; version: string; title: string; content: string; publishedAt: string | null; _count: { acceptances: number } };
+  const documents = Array.isArray(value) ? value as Document[] : [];
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const create = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    setSaving(true);
+    setError('');
+    try {
+      await api('/admin/terms', {
+        method: 'POST',
+        body: JSON.stringify({
+          type: form.get('type'),
+          version: form.get('version'),
+          title: form.get('title'),
+          content: form.get('content'),
+          publish: form.get('publish') === 'on',
+        }),
+      });
+      formElement.reset();
+      onSaved();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not create terms document');
+    } finally {
+      setSaving(false);
+    }
+  };
+  const publish = async (id: string, isPublished: boolean) => {
+    setError('');
+    try {
+      await api(`/admin/terms/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ publish: !isPublished }) });
+      onSaved();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not update publication status');
+    }
+  };
+  return (
+    <section className="mb-5 space-y-5">
+      <form onSubmit={create} className="rounded-2xl bg-white p-5 shadow-card">
+        <h2 className="font-bold text-forest-950">Create a real terms document</h2>
+        <p className="mt-1 text-sm text-slate-600">Enter your approved policy text. Nothing is published automatically unless you choose it.</p>
+        <div className="mt-4 grid gap-3 md:grid-cols-2">
+          <input name="type" required minLength={2} placeholder="Document type, e.g. TERMS_OF_SERVICE" className="rounded-lg border p-3" />
+          <input name="version" required placeholder="Version" className="rounded-lg border p-3" />
+          <input name="title" required minLength={2} placeholder="Title" className="rounded-lg border p-3 md:col-span-2" />
+          <textarea name="content" required minLength={20} placeholder="Approved policy content" className="min-h-40 rounded-lg border p-3 md:col-span-2" />
+          <label className="flex items-center gap-2 text-sm"><input name="publish" type="checkbox" /> Publish this version now</label>
+        </div>
+        {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
+        <button disabled={saving} className="mt-4 rounded-lg bg-forest-900 px-4 py-2 font-bold text-white">{saving ? 'Saving...' : 'Save terms document'}</button>
+      </form>
+      <section className="rounded-2xl bg-white p-5 shadow-card">
+        <h2 className="font-bold text-forest-950">Terms document history</h2>
+        {!documents.length && <p className="mt-3 text-sm text-slate-600">No terms documents have been created.</p>}
+        {documents.map((document) => (
+          <article key={document.id} className="mt-4 border-b pb-4 last:border-0">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div><b>{document.title}</b><p className="text-sm text-slate-600">{document.type} · {document.version} · {document._count.acceptances} acceptances · {document.publishedAt ? 'Published' : 'Unpublished'}</p></div>
+              <button onClick={() => void publish(document.id, Boolean(document.publishedAt))} className="rounded-lg border px-3 py-2 text-sm font-bold">{document.publishedAt ? 'Unpublish' : 'Publish'}</button>
+            </div>
+            <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{document.content}</p>
+          </article>
+        ))}
+      </section>
     </section>
   );
 }
@@ -329,6 +587,43 @@ function SupportStatusActions({ value, onSaved }: { value: unknown; onSaved: () 
   );
 }
 
+function SupportReplyActions({ value, onSaved }: { value: unknown; onSaved: () => void }) {
+  type Ticket = { id: string; subject: string; status: string; messages: Array<{ id: string; content: string; createdAt: string }> };
+  const items = Array.isArray(value) ? value as Ticket[] : [];
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const reply = async (event: FormEvent<HTMLFormElement>, ticketId: string) => {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    setErrors((current) => ({ ...current, [ticketId]: '' }));
+    try {
+      await api(`/support/tickets/${encodeURIComponent(ticketId)}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ content: new FormData(formElement).get('content') }),
+      });
+      formElement.reset();
+      onSaved();
+    } catch (caught) {
+      setErrors((current) => ({ ...current, [ticketId]: caught instanceof Error ? caught.message : 'Could not send reply' }));
+    }
+  };
+  if (!items.length) return null;
+  return (
+    <section className="mb-5 space-y-3">
+      {items.map((ticket) => (
+        <article key={ticket.id} className="rounded-2xl bg-white p-5 shadow-card">
+          <h2 className="font-bold text-forest-950">{ticket.subject} <span className="ml-2 text-sm font-medium text-slate-500">{ticket.status}</span></h2>
+          {ticket.messages?.map((message) => <p key={message.id} className="mt-2 rounded-lg bg-slate-50 p-3 text-sm">{message.content} <time className="ml-2 text-xs text-slate-400">{new Date(message.createdAt).toLocaleString()}</time></p>)}
+          <form onSubmit={(event) => void reply(event, ticket.id)} className="mt-3 flex gap-2">
+            <input name="content" required maxLength={5000} className="min-w-0 flex-1 rounded-lg border p-3" placeholder="Write a reply..." />
+            <button className="rounded-lg bg-forest-900 px-4 font-bold text-white">Reply</button>
+          </form>
+          {errors[ticket.id] && <p role="alert" className="mt-2 text-sm text-red-700">{errors[ticket.id]}</p>}
+        </article>
+      ))}
+    </section>
+  );
+}
+
 function TutorAssignmentActions({ value, onSaved }: { value: unknown; onSaved: () => void }) {
   type Assignment = { id: string; status: string };
   type Request = { id: string; student: { fullName: string }; subject: { name: string }; assignments: Assignment[] };
@@ -365,10 +660,19 @@ function TutorAssignmentActions({ value, onSaved }: { value: unknown; onSaved: (
 }
 
 function AdminRequestActions({ value, onSaved }: { value: unknown; onSaved: () => void }) {
-  type Request = { id: string; status: string; student: { fullName: string }; subject: { name: string } };
+  type Request = { id: string; status: string; student: { fullName: string }; subject: { name: string }; assignments?: Array<{ id: string; status: string }> };
   const items = (value as { items?: Request[] } | null)?.items ?? [];
   const tutors = useQuery({ queryKey: ['approved-tutors-admin'], queryFn: () => api<{ items: Array<{ id: string; user: { fullName: string } }> }>('/tutors?pageSize=100') });
   const [error, setError] = useState('');
+  const activate = async (id: string) => {
+    setError('');
+    try {
+      await api(`/admin/assignments/${encodeURIComponent(id)}/activate`, { method: 'POST' });
+      onSaved();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not activate engagement');
+    }
+  };
   const assign = async (event: FormEvent<HTMLFormElement>, id: string) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -386,14 +690,129 @@ function AdminRequestActions({ value, onSaved }: { value: unknown; onSaved: () =
       <h2 className="font-bold text-forest-950">Assign approved tutors</h2>
       <div className="mt-3 space-y-3">
         {items.map((item) => (
-          <form key={item.id} onSubmit={(event) => void assign(event, item.id)} className="flex flex-wrap items-center gap-3 border-b pb-3 last:border-0">
-            <p className="mr-auto"><b>{item.student.fullName}</b> · {item.subject.name}<span className="ml-2 text-sm text-slate-500">{item.status}</span></p>
-            <select name="tutorId" required className="rounded-lg border bg-white p-2"><option value="">Select tutor</option>{tutors.data?.data.items.map((tutor) => <option key={tutor.id} value={tutor.id}>{tutor.user.fullName}</option>)}</select>
-            <button disabled={tutors.isLoading} className="rounded-lg bg-forest-900 px-3 py-2 text-sm font-bold text-white">Assign</button>
-          </form>
+          <div key={item.id} className="border-b pb-3 last:border-0">
+            <form onSubmit={(event) => void assign(event, item.id)} className="flex flex-wrap items-center gap-3">
+              <p className="mr-auto"><b>{item.student.fullName}</b> · {item.subject.name}<span className="ml-2 text-sm text-slate-500">{item.status}</span></p>
+              <select name="tutorId" required className="rounded-lg border bg-white p-2"><option value="">Select tutor</option>{tutors.data?.data.items.map((tutor) => <option key={tutor.id} value={tutor.id}>{tutor.user.fullName}</option>)}</select>
+              <button disabled={tutors.isLoading} className="rounded-lg bg-forest-900 px-3 py-2 text-sm font-bold text-white">Assign tutor</button>
+            </form>
+            {item.assignments?.map((assignment) => (
+              <div key={assignment.id} className="mt-2 flex items-center justify-between rounded-lg bg-forest-50 p-3 text-sm">
+                <span>Assignment status: <b>{assignment.status}</b></span>
+                <button disabled={assignment.status !== 'ACTIVE'} onClick={() => void activate(assignment.id)} className="rounded-lg border border-forest-700 px-3 py-2 font-bold text-forest-800 disabled:cursor-not-allowed disabled:opacity-50">Activate confirmed engagement</button>
+              </div>
+            ))}
+          </div>
         ))}
       </div>
       {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
+    </section>
+  );
+}
+
+function AdminPayoutActions({ value, onSaved }: { value: unknown; onSaved: () => void }) {
+  type Balance = { tutorId: string; fullName: string; email: string; currency: string; available: string };
+  type Payout = { id: string; amount: string; status: string; payoutReference: string | null; tutor: { user: { fullName: string; email: string } } };
+  const data = value as { items?: Payout[]; balances?: Balance[] } | null;
+  const items = data?.items ?? [];
+  const balances = data?.balances ?? [];
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const create = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    setSaving(true);
+    setError('');
+    try {
+      await api('/admin/tutor-payouts', {
+        method: 'POST',
+        body: JSON.stringify({ tutorId: form.get('tutorId'), amount: Number(form.get('amount')) }),
+      });
+      formElement.reset();
+      onSaved();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not create payout');
+    } finally {
+      setSaving(false);
+    }
+  };
+  const update = async (event: FormEvent<HTMLFormElement>, payoutId: string) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setError('');
+    try {
+      await api(`/admin/tutor-payouts/${encodeURIComponent(payoutId)}/status`, {
+        method: 'PUT',
+        body: JSON.stringify({ status: form.get('status'), payoutReference: form.get('payoutReference') || undefined }),
+      });
+      onSaved();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not update payout');
+    }
+  };
+  return (
+    <section className="mb-5 space-y-5">
+      <form onSubmit={create} className="rounded-2xl bg-white p-5 shadow-card">
+        <h2 className="font-bold text-forest-950">Create payout from earned balance</h2>
+        <p className="mt-1 text-sm text-slate-600">Available amounts are calculated from completed Chapa payments less reserved payouts.</p>
+        <div className="mt-3 grid gap-3 md:grid-cols-[2fr_1fr_auto]">
+          <select name="tutorId" required className="rounded-lg border bg-white p-3">
+            <option value="">Select tutor</option>
+            {balances.filter((balance) => Number(balance.available) > 0).map((balance) => <option key={balance.tutorId} value={balance.tutorId}>{balance.fullName} · {balance.available} {balance.currency}</option>)}
+          </select>
+          <input name="amount" type="number" min="0.01" step="0.01" required placeholder="Amount" className="rounded-lg border p-3" />
+          <button disabled={saving} className="rounded-lg bg-forest-900 px-4 py-2 font-bold text-white">{saving ? 'Creating...' : 'Create payout'}</button>
+        </div>
+      </form>
+      <section className="rounded-2xl bg-white p-5 shadow-card">
+        <h2 className="font-bold text-forest-950">Payout records</h2>
+        {!items.length && <p className="mt-3 text-sm text-slate-600">No payouts have been recorded.</p>}
+        <div className="mt-3 space-y-3">
+          {items.map((payout) => (
+            <article key={payout.id} className="flex flex-wrap items-center gap-3 border-b pb-3 last:border-0">
+              <p className="mr-auto"><b>{payout.tutor.user.fullName}</b> · {payout.amount} <span className="text-sm text-slate-500">{payout.status}{payout.payoutReference ? ` · Ref: ${payout.payoutReference}` : ''}</span></p>
+              {['PENDING', 'PROCESSING'].includes(payout.status) && (
+                <form onSubmit={(event) => void update(event, payout.id)} className="flex flex-wrap gap-2">
+                  <select name="status" defaultValue={payout.status === 'PENDING' ? 'PROCESSING' : 'PAID'} className="rounded-lg border bg-white p-2">
+                    {payout.status === 'PENDING' ? <><option value="PROCESSING">Processing</option><option value="FAILED">Failed</option></> : <><option value="PAID">Paid</option><option value="FAILED">Failed</option></>}
+                  </select>
+                  {payout.status === 'PROCESSING' && <input name="payoutReference" placeholder="Transfer reference (required for paid)" className="rounded-lg border p-2" />}
+                  <button className="rounded-lg border px-3 py-2 text-sm font-bold">Update</button>
+                </form>
+              )}
+            </article>
+          ))}
+        </div>
+      </section>
+      {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+    </section>
+  );
+}
+
+function TutorEarningsPanel({ value }: { value: unknown }) {
+  type Earning = { id: string; amount: string; currency: string; earnedAt: string };
+  type Payout = { id: string; amount: string; status: string; payoutReference: string | null; createdAt: string };
+  const data = value as { earnings?: Earning[]; payouts?: Payout[]; total?: string; available?: string; currency?: string } | null;
+  const earnings = data?.earnings ?? [];
+  const payouts = data?.payouts ?? [];
+  return (
+    <section className="mb-5 space-y-5">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="rounded-2xl bg-white p-5 shadow-card"><p className="text-sm text-slate-500">Total earned</p><p className="mt-2 text-2xl font-bold text-forest-950">{data?.total ?? '0'} {data?.currency ?? 'ETB'}</p></div>
+        <div className="rounded-2xl bg-white p-5 shadow-card"><p className="text-sm text-slate-500">Available after pending payouts</p><p className="mt-2 text-2xl font-bold text-forest-950">{data?.available ?? '0'} {data?.currency ?? 'ETB'}</p></div>
+      </div>
+      <div className="rounded-2xl bg-white p-5 shadow-card">
+        <h2 className="font-bold text-forest-950">Earnings from verified payments</h2>
+        {!earnings.length && <p className="mt-3 text-sm text-slate-600">No earnings have been recorded from paid engagements.</p>}
+        {earnings.map((earning) => <p key={earning.id} className="mt-3 flex justify-between border-b pb-2 text-sm"><span>{new Date(earning.earnedAt).toLocaleString()}</span><b>{earning.amount} {earning.currency}</b></p>)}
+      </div>
+      <div className="rounded-2xl bg-white p-5 shadow-card">
+        <h2 className="font-bold text-forest-950">Payout history</h2>
+        {!payouts.length && <p className="mt-3 text-sm text-slate-600">No payout records yet.</p>}
+        {payouts.map((payout) => <p key={payout.id} className="mt-3 flex flex-wrap justify-between border-b pb-2 text-sm"><span>{new Date(payout.createdAt).toLocaleString()} · {payout.status}{payout.payoutReference ? ` · ${payout.payoutReference}` : ''}</span><b>{payout.amount} {data?.currency ?? 'ETB'}</b></p>)}
+      </div>
     </section>
   );
 }
@@ -414,7 +833,7 @@ function FamilyRequestActions({ value, onSaved }: { value: unknown; onSaved: () 
       setError(caught instanceof Error ? caught.message : 'Could not confirm tutor assignment');
     }
   };
-  const proposed = items.filter((item) => item.status === 'TUTOR_PROPOSED');
+  const proposed = items.filter((item) => item.status === 'AWAITING_FAMILY_CONFIRMATION');
   if (!proposed.length) return null;
   return (
     <section className="mb-5 rounded-2xl bg-white p-5 shadow-card">
@@ -429,6 +848,60 @@ function FamilyRequestActions({ value, onSaved }: { value: unknown; onSaved: () 
         ))}
       </div>
       {error && <p role="alert" className="mt-3 text-sm text-red-700">{error}</p>}
+    </section>
+  );
+}
+
+function FamilyLessonActions({ value, onSaved }: { value: unknown; onSaved: () => void }) {
+  type Lesson = {
+    id: string;
+    scheduledStart: string;
+    scheduledEnd: string;
+    status: string;
+    engagement: { student: { fullName: string }; tutor: { user: { fullName: string } }; request: { subject: { name: string } } };
+  };
+  const items = Array.isArray(value) ? value as Lesson[] : [];
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState<string | null>(null);
+
+  const reschedule = async (event: FormEvent<HTMLFormElement>, lesson: Lesson) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setSaving(lesson.id);
+    setErrors((current) => ({ ...current, [lesson.id]: '' }));
+    try {
+      await api(`/lessons/${encodeURIComponent(lesson.id)}/reschedule`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          scheduledStart: new Date(String(form.get('scheduledStart'))).toISOString(),
+          scheduledEnd: new Date(String(form.get('scheduledEnd'))).toISOString(),
+          reason: form.get('reason'),
+        }),
+      });
+      onSaved();
+    } catch (caught) {
+      setErrors((current) => ({ ...current, [lesson.id]: caught instanceof Error ? caught.message : 'Could not request rescheduling' }));
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  if (!items.length) return <p className="mb-5 rounded-xl bg-white p-5 text-sm text-slate-600">No scheduled lessons are available to reschedule.</p>;
+  return (
+    <section className="mb-5 space-y-3">
+      {items.filter((lesson) => !['CANCELLED', 'COMPLETED', 'MISSED'].includes(lesson.status)).map((lesson) => (
+        <form key={lesson.id} onSubmit={(event) => void reschedule(event, lesson)} className="rounded-2xl bg-white p-5 shadow-card">
+          <h2 className="font-bold text-forest-950">{lesson.engagement.student.fullName} · {lesson.engagement.request.subject.name}</h2>
+          <p className="mt-1 text-sm text-slate-600">Tutor: {lesson.engagement.tutor.user.fullName} · {new Date(lesson.scheduledStart).toLocaleString()} · {lesson.status}</p>
+          <div className="mt-3 grid gap-3 md:grid-cols-3">
+            <label className="text-sm font-semibold">New start<input name="scheduledStart" type="datetime-local" required className="mt-1 w-full rounded-lg border p-3" /></label>
+            <label className="text-sm font-semibold">New end<input name="scheduledEnd" type="datetime-local" required className="mt-1 w-full rounded-lg border p-3" /></label>
+            <label className="text-sm font-semibold">Reason<input name="reason" minLength={2} required className="mt-1 w-full rounded-lg border p-3" /></label>
+          </div>
+          {errors[lesson.id] && <p role="alert" className="mt-3 text-sm text-red-700">{errors[lesson.id]}</p>}
+          <button disabled={saving === lesson.id} className="mt-3 rounded-lg bg-forest-900 px-4 py-2 text-sm font-bold text-white">{saving === lesson.id ? 'Requesting...' : 'Request reschedule'}</button>
+        </form>
+      ))}
     </section>
   );
 }
@@ -708,12 +1181,55 @@ function GradeLevelManager({ onSaved }: { onSaved: () => void }) {
   );
 }
 
+function AdminSubjectActions({ value, onSaved }: { value: unknown; onSaved: () => void }) {
+  type Subject = { id: string; name: string; category: string | null; description: string | null; active: boolean };
+  const subjects = Array.isArray(value) ? value as Subject[] : [];
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const save = async (event: FormEvent<HTMLFormElement>, subject: Subject) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setErrors((current) => ({ ...current, [subject.id]: '' }));
+    try {
+      await api(`/admin/subjects/${encodeURIComponent(subject.id)}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: form.get('name'),
+          category: form.get('category') || undefined,
+          description: form.get('description') || undefined,
+          active: form.get('active') === 'on',
+        }),
+      });
+      onSaved();
+    } catch (caught) {
+      setErrors((current) => ({ ...current, [subject.id]: caught instanceof Error ? caught.message : 'Could not update subject' }));
+    }
+  };
+  return (
+    <section className="mb-5 rounded-2xl bg-white p-5 shadow-card">
+      <h2 className="font-bold text-forest-950">Edit subjects</h2>
+      {!subjects.length && <p className="mt-3 text-sm text-slate-600">No subjects are recorded.</p>}
+      <div className="mt-4 space-y-4">
+        {subjects.map((subject) => (
+          <form key={subject.id} onSubmit={(event) => void save(event, subject)} className="grid gap-3 border-b pb-4 last:border-0 md:grid-cols-2">
+            <input name="name" required minLength={2} defaultValue={subject.name} className="rounded-lg border p-3" aria-label="Subject name" />
+            <input name="category" defaultValue={subject.category ?? ''} placeholder="Category" className="rounded-lg border p-3" />
+            <textarea name="description" defaultValue={subject.description ?? ''} placeholder="Description" className="rounded-lg border p-3 md:col-span-2" />
+            <label className="flex items-center gap-2 text-sm"><input name="active" type="checkbox" defaultChecked={subject.active} /> Available for new requests</label>
+            <div><button className="rounded-lg bg-forest-900 px-4 py-2 text-sm font-bold text-white">Save subject</button>{errors[subject.id] && <p role="alert" className="mt-2 text-sm text-red-700">{errors[subject.id]}</p>}</div>
+          </form>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function TutorLessonTools({ value, onSaved }: { value: unknown; onSaved: () => void }) {
-  type Lesson = { id: string; scheduledStart: string; status: string; engagement: { student: { fullName: string }; request: { subject: { name: string } } } };
+  type Lesson = { id: string; scheduledStart: string; status: string; note?: { content: string } | null; engagement: { student: { fullName: string }; request: { subject: { name: string } } } };
   const items = Array.isArray(value) ? value as Lesson[] : [];
   const engagements = useQuery({ queryKey: ['tutor-active-students'], queryFn: () => api<Array<{ engagementId: string; fullName: string }>>('/tutor/students') });
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [seriesSaving, setSeriesSaving] = useState(false);
   const schedule = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const formElement = event.currentTarget;
@@ -747,6 +1263,62 @@ function TutorLessonTools({ value, onSaved }: { value: unknown; onSaved: () => v
       setError(caught instanceof Error ? caught.message : 'Could not record attendance');
     }
   };
+  const updateLesson = async (event: FormEvent<HTMLFormElement>, id: string) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setError('');
+    try {
+      await api(`/lessons/${encodeURIComponent(id)}/status`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          status: form.get('status'),
+          topicsCovered: form.get('topicsCovered') || undefined,
+          performance: form.get('performance') || undefined,
+        }),
+      });
+      onSaved();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not update lesson');
+    }
+  };
+  const saveNote = async (event: FormEvent<HTMLFormElement>, id: string) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setError('');
+    try {
+      await api(`/lessons/${encodeURIComponent(id)}/note`, { method: 'PUT', body: JSON.stringify({ content: form.get('content') }) });
+      onSaved();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not save lesson note');
+    }
+  };
+  const createSeries = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    setSeriesSaving(true);
+    setError('');
+    try {
+      const startAt = new Date(String(form.get('startAt')));
+      const endAt = new Date(String(form.get('endAt')));
+      await api(`/engagements/${encodeURIComponent(String(form.get('engagementId')))}/series`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title: form.get('title'),
+          startAt: startAt.toISOString(),
+          endAt: endAt.toISOString(),
+          recurrenceRule: form.get('recurrenceRule'),
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+        }),
+      });
+      formElement.reset();
+      onSaved();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not create recurring series');
+    } finally {
+      setSeriesSaving(false);
+    }
+  };
   return (
     <section className="mb-5 space-y-5">
       <form onSubmit={schedule} className="rounded-2xl bg-white p-5 shadow-card">
@@ -759,16 +1331,39 @@ function TutorLessonTools({ value, onSaved }: { value: unknown; onSaved: () => v
         </div>
         <button disabled={saving || engagements.isLoading} className="mt-4 rounded-lg bg-forest-900 px-4 py-2 font-bold text-white">{saving ? 'Scheduling...' : 'Schedule lesson'}</button>
       </form>
+      <form onSubmit={createSeries} className="rounded-2xl bg-white p-5 shadow-card">
+        <h2 className="font-bold text-forest-950">Create a recurring lesson series</h2>
+        <div className="mt-3 grid gap-3 md:grid-cols-2">
+          <select name="engagementId" required className="rounded-lg border bg-white p-3"><option value="">Select student</option>{engagements.data?.data.map((item) => <option key={item.engagementId} value={item.engagementId}>{item.fullName}</option>)}</select>
+          <input name="title" required minLength={2} placeholder="Series title" className="rounded-lg border p-3" />
+          <label className="text-sm font-semibold">First lesson start<input name="startAt" type="datetime-local" required className="mt-1 w-full rounded-lg border p-3" /></label>
+          <label className="text-sm font-semibold">First lesson end<input name="endAt" type="datetime-local" required className="mt-1 w-full rounded-lg border p-3" /></label>
+          <input name="recurrenceRule" required placeholder="RRULE, e.g. FREQ=WEEKLY;COUNT=8" className="rounded-lg border p-3 md:col-span-2" />
+        </div>
+        <button disabled={seriesSaving || engagements.isLoading} className="mt-4 rounded-lg bg-forest-900 px-4 py-2 font-bold text-white">{seriesSaving ? 'Saving...' : 'Save recurring series'}</button>
+      </form>
       {items.length > 0 && (
         <section className="rounded-2xl bg-white p-5 shadow-card">
-          <h2 className="font-bold text-forest-950">Record attendance</h2>
+          <h2 className="font-bold text-forest-950">Manage lessons and attendance</h2>
           <div className="mt-3 space-y-3">
-            {items.map((lesson) => <div key={lesson.id} className="flex flex-wrap items-center gap-3 border-b pb-3 last:border-0">
-              <p className="mr-auto"><b>{lesson.engagement.student.fullName}</b> · {lesson.engagement.request.subject.name}<span className="ml-2 text-sm text-slate-500">{new Date(lesson.scheduledStart).toLocaleString()} · {lesson.status}</span></p>
-              <select aria-label={`Attendance for ${lesson.engagement.student.fullName}`} defaultValue="" onChange={(event) => { if (event.target.value) void attendance(lesson.id, event.target.value as 'PRESENT' | 'ABSENT' | 'LATE' | 'EXCUSED'); }} className="rounded-lg border bg-white p-2">
-                <option value="">Mark attendance</option><option value="PRESENT">Present</option><option value="ABSENT">Absent</option><option value="LATE">Late</option><option value="EXCUSED">Excused</option>
-              </select>
-            </div>)}
+            {items.map((lesson) => <article key={lesson.id} className="border-b pb-4 last:border-0">
+              <p><b>{lesson.engagement.student.fullName}</b> · {lesson.engagement.request.subject.name}<span className="ml-2 text-sm text-slate-500">{new Date(lesson.scheduledStart).toLocaleString()} · {lesson.status}</span></p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <select aria-label={`Attendance for ${lesson.engagement.student.fullName}`} defaultValue="" onChange={(event) => { if (event.target.value) void attendance(lesson.id, event.target.value as 'PRESENT' | 'ABSENT' | 'LATE' | 'EXCUSED'); }} className="rounded-lg border bg-white p-2">
+                  <option value="">Mark attendance</option><option value="PRESENT">Present</option><option value="ABSENT">Absent</option><option value="LATE">Late</option><option value="EXCUSED">Excused</option>
+                </select>
+              </div>
+              <form onSubmit={(event) => void updateLesson(event, lesson.id)} className="mt-3 grid gap-2 md:grid-cols-[1fr_1fr_1fr_auto]">
+                <select name="status" defaultValue={lesson.status} className="rounded-lg border bg-white p-2"><option value="CONFIRMED">Confirmed</option><option value="IN_PROGRESS">In progress</option><option value="COMPLETED">Completed</option><option value="CANCELLED">Cancelled</option><option value="MISSED">Missed</option><option value="RESCHEDULED">Rescheduled</option></select>
+                <input name="topicsCovered" placeholder="Topics covered" className="rounded-lg border p-2" />
+                <input name="performance" placeholder="Performance notes" className="rounded-lg border p-2" />
+                <button className="rounded-lg border px-3 py-2 text-sm font-bold">Update</button>
+              </form>
+              <form onSubmit={(event) => void saveNote(event, lesson.id)} className="mt-2 flex gap-2">
+                <textarea name="content" required defaultValue={lesson.note?.content ?? ''} placeholder="Private lesson note" className="min-h-12 flex-1 rounded-lg border p-2" />
+                <button className="self-end rounded-lg border px-3 py-2 text-sm font-bold">Save note</button>
+              </form>
+            </article>)}
           </div>
         </section>
       )}
@@ -780,10 +1375,14 @@ function TutorLessonTools({ value, onSaved }: { value: unknown; onSaved: () => v
 function MessagesPanel({ value }: { value: unknown }) {
   type Conversation = { id: string; participants: Array<{ user: { id: string; fullName: string } }> };
   type Message = { id: string; sender: { fullName: string }; content: string; sentAt: string };
+  type Contact = { id: string; fullName: string; role: string };
   const conversations = Array.isArray(value) ? value as Conversation[] : [];
+  const queryClient = useQueryClient();
+  const contacts = useQuery({ queryKey: ['message-contacts'], queryFn: () => api<Contact[]>('/contacts') });
   const [conversationId, setConversationId] = useState('');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
+  const [creating, setCreating] = useState(false);
   const messages = useQuery({
     queryKey: ['conversation-messages', conversationId],
     queryFn: () => api<Message[]>(`/conversations/${encodeURIComponent(conversationId)}/messages`),
@@ -809,9 +1408,37 @@ function MessagesPanel({ value }: { value: unknown }) {
       setSending(false);
     }
   };
+  const startConversation = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    setCreating(true);
+    setError('');
+    try {
+      const response = await api<Conversation>('/conversations', {
+        method: 'POST',
+        body: JSON.stringify({ participantId: new FormData(formElement).get('participantId') }),
+      });
+      setConversationId(response.data.id);
+      await queryClient.invalidateQueries({ queryKey: ['dashboard-module'] });
+      formElement.reset();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not start conversation');
+    } finally {
+      setCreating(false);
+    }
+  };
   return (
     <section className="mb-5 rounded-2xl bg-white p-5 shadow-card">
       <h2 className="font-bold text-forest-950">Messages</h2>
+      {contacts.data?.data.length ? (
+        <form onSubmit={startConversation} className="mt-3 flex flex-wrap gap-2">
+          <select name="participantId" required className="min-w-60 rounded-lg border bg-white p-3">
+            <option value="">Start a conversation with...</option>
+            {contacts.data.data.map((contact) => <option key={contact.id} value={contact.id}>{contact.fullName} · {contact.role.replaceAll('_', ' ')}</option>)}
+          </select>
+          <button disabled={creating} className="rounded-lg bg-forest-900 px-4 py-2 font-bold text-white">{creating ? 'Opening...' : 'Start conversation'}</button>
+        </form>
+      ) : <p className="mt-3 text-sm text-slate-600">No approved contacts are available yet.</p>}
       {conversations.length > 0 ? (
         <label className="mt-3 block max-w-xl text-sm font-semibold">Conversation
           <select value={conversationId} onChange={(event) => setConversationId(event.target.value)} className="mt-1 w-full rounded-lg border bg-white p-3">
@@ -1032,28 +1659,45 @@ export function DashboardActions({
       <FamilyRequestForm onSaved={onSaved} />
       <FamilyRequestActions value={value} onSaved={onSaved} />
     </>;
+    if (module === 'lessons') return <FamilyLessonActions value={value} onSaved={onSaved} />;
     if (module === 'students') return <StudentEditors value={value} onSaved={onSaved} />;
     if (module === 'payments') return <FamilyPaymentForm onSaved={onSaved} />;
     if (module === 'reviews') return <FamilyReviewForm onSaved={onSaved} />;
     if (module === 'homework') return <HomeworkActions role="FAMILY" value={value} onSaved={onSaved} />;
     if (module === 'notifications') return <NotificationActions value={value} onSaved={onSaved} />;
     if (module === 'messages') return <MessagesPanel value={value} />;
-    if (module === 'support') return <ApiForm title="Open a support ticket" endpoint="/support/tickets" fields={[
-      { name: 'category', label: 'Category', type: 'select', required: true, options: [
-        { value: 'PAYMENT_PROBLEM', label: 'Payment problem' }, { value: 'TUTOR_COMPLAINT', label: 'Tutor complaint' },
-        { value: 'FAMILY_COMPLAINT', label: 'Family complaint' }, { value: 'SCHEDULE_ISSUE', label: 'Schedule issue' },
-        { value: 'TECHNICAL_ISSUE', label: 'Technical issue' }, { value: 'OTHER', label: 'Other' },
-      ] },
-      { name: 'subject', label: 'Subject', required: true },
-      { name: 'description', label: 'Description', type: 'textarea', required: true },
-    ]} onSaved={onSaved} />;
+    if (module === 'terms') return <CurrentTermsActions value={value} onSaved={onSaved} />;
+    if (module === 'support') return <>
+      <ApiForm title="Open a support ticket" endpoint="/support/tickets" fields={[
+        { name: 'category', label: 'Category', type: 'select', required: true, options: [
+          { value: 'PAYMENT_PROBLEM', label: 'Payment problem' }, { value: 'TUTOR_COMPLAINT', label: 'Tutor complaint' },
+          { value: 'FAMILY_COMPLAINT', label: 'Family complaint' }, { value: 'SCHEDULE_ISSUE', label: 'Schedule issue' },
+          { value: 'TECHNICAL_ISSUE', label: 'Technical issue' }, { value: 'OTHER', label: 'Other' },
+        ] },
+        { name: 'subject', label: 'Subject', required: true },
+        { name: 'description', label: 'Description', type: 'textarea', required: true },
+      ]} onSaved={onSaved} />
+      <SupportReplyActions value={value} onSaved={onSaved} />
+    </>;
   }
   if (user.role === 'TUTOR') {
+    if (module === 'onboarding') {
+      const applicationStatus = (value as { applicationStatus?: string } | null)?.applicationStatus ?? 'DRAFT';
+      const canSubmit = ['DRAFT', 'ADDITIONAL_INFORMATION_REQUIRED', 'REJECTED'].includes(applicationStatus);
+      return <>
+        <TutorProfileForm value={value} onSaved={onSaved} />
+        <TutorQualificationsEditor value={value} onSaved={onSaved} />
+        <TutorDocumentForm onSaved={onSaved} />
+        {canSubmit && <ApiForm title="Submit tutor application for administrator review" endpoint="/tutor/application/submit" fields={[]} onSaved={onSaved} submitLabel="Submit application" />}
+      </>;
+    }
     if (module === 'profile') return <>
       <TutorProfileForm value={value} onSaved={onSaved} />
+      <TutorQualificationsEditor value={value} onSaved={onSaved} />
       <TutorDocumentForm onSaved={onSaved} />
     </>;
-    if (module === 'overview') return <>
+    if (module === 'overview') return user.applicationStatus === 'APPROVED' ? null : <>
+      <TutorQualificationsEditor value={value} onSaved={onSaved} />
       <TutorDocumentForm onSaved={onSaved} />
       <ApiForm title="Submit tutor application for review" endpoint="/tutor/application/submit" fields={[]} onSaved={onSaved} submitLabel="Submit application" />
     </>;
@@ -1061,30 +1705,41 @@ export function DashboardActions({
     if (module === 'progress') return <ProgressReportForm onSaved={onSaved} />;
     if (module === 'availability') return <AvailabilityEditor value={value} onSaved={onSaved} />;
     if (module === 'lessons') return <TutorLessonTools value={value} onSaved={onSaved} />;
+    if (module === 'earnings') return <TutorEarningsPanel value={value} />;
     if (module === 'homework') return <HomeworkActions role="TUTOR" value={value} onSaved={onSaved} />;
     if (module === 'notifications') return <NotificationActions value={value} onSaved={onSaved} />;
     if (module === 'messages') return <MessagesPanel value={value} />;
-    if (module === 'support') return <ApiForm title="Open a support ticket" endpoint="/support/tickets" fields={[
-      { name: 'category', label: 'Category', type: 'select', required: true, options: [
-        { value: 'PAYMENT_PROBLEM', label: 'Payment problem' }, { value: 'TUTOR_COMPLAINT', label: 'Tutor complaint' },
-        { value: 'FAMILY_COMPLAINT', label: 'Family complaint' }, { value: 'SCHEDULE_ISSUE', label: 'Schedule issue' },
-        { value: 'TECHNICAL_ISSUE', label: 'Technical issue' }, { value: 'OTHER', label: 'Other' },
-      ] },
-      { name: 'subject', label: 'Subject', required: true }, { name: 'description', label: 'Description', type: 'textarea', required: true },
-    ]} onSaved={onSaved} />;
+    if (module === 'terms') return <CurrentTermsActions value={value} onSaved={onSaved} />;
+    if (module === 'support') return <>
+      <ApiForm title="Open a support ticket" endpoint="/support/tickets" fields={[
+        { name: 'category', label: 'Category', type: 'select', required: true, options: [
+          { value: 'PAYMENT_PROBLEM', label: 'Payment problem' }, { value: 'TUTOR_COMPLAINT', label: 'Tutor complaint' },
+          { value: 'FAMILY_COMPLAINT', label: 'Family complaint' }, { value: 'SCHEDULE_ISSUE', label: 'Schedule issue' },
+          { value: 'TECHNICAL_ISSUE', label: 'Technical issue' }, { value: 'OTHER', label: 'Other' },
+        ] },
+        { name: 'subject', label: 'Subject', required: true }, { name: 'description', label: 'Description', type: 'textarea', required: true },
+      ]} onSaved={onSaved} />
+      <SupportReplyActions value={value} onSaved={onSaved} />
+    </>;
   }
   if (user.role === 'SYSTEM_ADMIN') {
     if (module === 'applications') return <ApplicationActions value={value} onSaved={onSaved} />;
     if (module === 'requests') return <AdminRequestActions value={value} onSaved={onSaved} />;
     if (module === 'subjects') return <>
       <ApiForm title="Add a subject" endpoint="/admin/subjects" fields={[
-      { name: 'name', label: 'Subject name', required: true }, { name: 'category', label: 'Category' },
-      { name: 'description', label: 'Description', type: 'textarea' },
+        { name: 'name', label: 'Subject name', required: true }, { name: 'category', label: 'Category' },
+        { name: 'description', label: 'Description', type: 'textarea' },
       ]} onSaved={onSaved} />
+      <AdminSubjectActions value={value} onSaved={onSaved} />
       <GradeLevelManager onSaved={onSaved} />
     </>;
     if (module === 'settings') return <SettingsEditor value={value} onSaved={onSaved} />;
-    if (module === 'support') return <SupportStatusActions value={value} onSaved={onSaved} />;
+    if (module === 'terms') return <AdminTermsActions value={value} onSaved={onSaved} />;
+    if (module === 'support') return <>
+      <SupportStatusActions value={value} onSaved={onSaved} />
+      <SupportReplyActions value={value} onSaved={onSaved} />
+    </>;
+    if (module === 'payouts') return <AdminPayoutActions value={value} onSaved={onSaved} />;
     if (module === 'messages') return <MessagesPanel value={value} />;
   }
   return null;

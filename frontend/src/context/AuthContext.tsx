@@ -1,11 +1,14 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { api, setAccessToken } from '../services/api';
+import { accessToken, api, setAccessToken } from '../services/api';
 
 export type AuthUser = {
   id: string;
   email: string;
   fullName: string;
   role: 'SYSTEM_ADMIN' | 'TUTOR' | 'FAMILY';
+  emailVerifiedAt: string | null;
+  applicationStatus: string | null;
+  applicationOnly?: boolean;
 };
 
 type AuthContextValue = {
@@ -13,6 +16,7 @@ type AuthContextValue = {
   ready: boolean;
   login: (token: string, user: AuthUser) => void;
   logout: () => void;
+  refreshUser: () => Promise<AuthUser>;
 };
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -23,12 +27,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    const applicationToken = sessionStorage.getItem('tutor-application-token');
+    if (applicationToken) setAccessToken(applicationToken);
+    const startupToken = accessToken();
     api<AuthUser>('/auth/me')
       .then((response) => {
-        if (active) setUser(response.data);
+        if (active && accessToken() === startupToken) setUser(response.data);
       })
       .catch(() => {
-        if (active) setUser(null);
+        if (active && accessToken() === startupToken) {
+          setUser(null);
+          if (applicationToken) {
+            sessionStorage.removeItem('tutor-application-token');
+            setAccessToken(null);
+          }
+        }
       })
       .finally(() => {
         if (active) setReady(true);
@@ -38,8 +51,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  useEffect(() => {
+    if (!user || user.applicationOnly) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      api<AuthUser>('/auth/me')
+        .then((response) => {
+          if (active) setUser(response.data);
+        })
+        .catch((error: unknown) => {
+          console.error('Could not refresh account approval status', error);
+        });
+    }, 30000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [user?.id]);
+
   const login = (token: string, nextUser: AuthUser) => {
     setAccessToken(token);
+    if (nextUser.applicationOnly) sessionStorage.setItem('tutor-application-token', token);
+    else sessionStorage.removeItem('tutor-application-token');
     setUser(nextUser);
   };
   const logout = () => {
@@ -47,9 +80,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       console.error('Could not revoke the server session during logout', error);
     });
     setAccessToken(null);
+    sessionStorage.removeItem('tutor-application-token');
     setUser(null);
   };
-  return <AuthContext.Provider value={{ user, ready, login, logout }}>{children}</AuthContext.Provider>;
+  const refreshUser = async () => {
+    const response = await api<AuthUser>('/auth/me');
+    setUser(response.data);
+    return response.data;
+  };
+  return <AuthContext.Provider value={{ user, ready, login, logout, refreshUser }}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {

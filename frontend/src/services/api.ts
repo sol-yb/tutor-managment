@@ -1,10 +1,16 @@
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000/api/v1';
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3101/api/v1';
 
 export type ApiResponse<T> = {
   success: boolean;
   message: string;
   data: T;
 };
+
+export class ApiError extends Error {
+  constructor(message: string, public fieldErrors: Record<string, string> = {}) {
+    super(message);
+  }
+}
 
 let currentAccessToken: string | null = null;
 let refreshRequest: Promise<string | null> | null = null;
@@ -57,9 +63,17 @@ export async function api<T>(path: string, options: RequestInit = {}, canRefresh
     if (refreshedToken) return api<T>(path, options, false);
   }
 
-  const body = await response.json() as ApiResponse<T>;
-  if (!response.ok) throw new Error(body.message || 'Request failed');
-  return body;
+  const body = await response.json() as { success?: boolean; message?: string; data?: unknown };
+  if (!response.ok) {
+    const data = body.data as { fieldErrors?: Record<string, string[]> } | null | undefined;
+    const errors = data?.fieldErrors ?? {};
+    const fieldErrors = Object.fromEntries(
+      Object.entries(errors).flatMap(([field, messages]) => messages?.[0] ? [[field, messages[0]]] : []),
+    );
+    const firstFieldError = Object.values(fieldErrors)[0];
+    throw new ApiError(firstFieldError ?? body.message ?? 'Request failed', fieldErrors);
+  }
+  return body as ApiResponse<T>;
 }
 
 export async function downloadFile(path: string, fileName: string, canRefresh = true) {

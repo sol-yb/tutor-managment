@@ -27,13 +27,14 @@ const familyModules: Module[] = [
   { label: 'Notifications', slug: 'notifications', endpoint: '/notifications', icon: Bell },
   { label: 'Support', slug: 'support', endpoint: '/support/tickets', icon: Headphones },
   { label: 'Messages', slug: 'messages', endpoint: '/conversations', icon: Send },
+  { label: 'Terms & Policies', slug: 'terms', endpoint: '/terms/current', icon: ClipboardList },
 ];
 
 const tutorModules: Module[] = [
   { label: 'Overview', slug: 'overview', endpoint: '/tutor/dashboard', icon: LayoutDashboard },
   { label: 'My Profile', slug: 'profile', endpoint: '/tutor/profile', icon: UserRound },
   { label: 'My Students', slug: 'students', endpoint: '/tutor/students', icon: Users },
-  { label: 'Progress Reports', slug: 'progress', endpoint: '/tutor/students', icon: GraduationCap },
+  { label: 'Progress Reports', slug: 'progress', endpoint: '/tutor/progress', icon: GraduationCap },
   { label: 'Availability', slug: 'availability', endpoint: '/tutor/availability', icon: CalendarDays },
   { label: 'Assignments', slug: 'assignments', endpoint: '/requests', icon: ClipboardList },
   { label: 'Lessons', slug: 'lessons', endpoint: '/tutor/lessons', icon: CalendarDays },
@@ -42,6 +43,7 @@ const tutorModules: Module[] = [
   { label: 'Notifications', slug: 'notifications', endpoint: '/notifications', icon: Bell },
   { label: 'Support', slug: 'support', endpoint: '/support/tickets', icon: Headphones },
   { label: 'Messages', slug: 'messages', endpoint: '/conversations', icon: Send },
+  { label: 'Terms & Policies', slug: 'terms', endpoint: '/terms/current', icon: ClipboardList },
 ];
 
 const adminModules: Module[] = [
@@ -49,9 +51,12 @@ const adminModules: Module[] = [
   { label: 'Tutor Applications', slug: 'applications', endpoint: '/admin/tutor-applications', icon: UserRound },
   { label: 'Families & Students', slug: 'families', endpoint: '/admin/families', icon: Users },
   { label: 'Tutoring Requests', slug: 'requests', endpoint: '/requests', icon: ClipboardList },
-  { label: 'Subjects', slug: 'subjects', endpoint: '/subjects', icon: BookOpen },
-  { label: 'Payments', slug: 'payments', endpoint: '/admin/reports/summary', icon: WalletCards },
+  { label: 'Subjects', slug: 'subjects', endpoint: '/admin/subjects', icon: BookOpen },
+  { label: 'Payments', slug: 'payments', endpoint: '/admin/payments', icon: WalletCards },
   { label: 'Reports & Analytics', slug: 'reports', endpoint: '/admin/reports/summary', icon: GraduationCap },
+  { label: 'Tutor Payouts', slug: 'payouts', endpoint: '/admin/tutor-payouts', icon: WalletCards },
+  { label: 'Terms & Policies', slug: 'terms', endpoint: '/admin/terms', icon: ClipboardList },
+  { label: 'Audit Logs', slug: 'audit-logs', endpoint: '/admin/audit-logs', icon: ClipboardList },
   { label: 'Support Tickets', slug: 'support', endpoint: '/support/tickets', icon: Headphones },
   { label: 'Settings', slug: 'settings', endpoint: '/admin/settings', icon: Settings },
 ];
@@ -315,7 +320,9 @@ export function Dashboard() {
         <div className="p-5 md:p-8">
           <PageHeader title={active.label} subtitle={`${user.role.replaceAll('_', ' ').toLowerCase()} workspace`} action={action} />
           {exportError && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{exportError}</p>}
-          <DashboardActions user={user} module={active.slug} value={data.data?.data} onSaved={refresh} />
+          {(!['payouts', 'terms'].includes(active.slug) || data.isSuccess) && (
+            <DashboardActions user={user} module={active.slug} value={data.data?.data} onSaved={refresh} />
+          )}
           {active.slug === 'overview' && data.isSuccess && (
             <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
               {Object.entries(data.data.data as Record<string, unknown>).slice(0, 4).map(([key, value]) => (
@@ -326,20 +333,24 @@ export function Dashboard() {
               ))}
             </div>
           )}
-          <DataPanel>
-            {data.isLoading && <div className="grid min-h-52 place-items-center text-slate-500">Loading {active.label.toLowerCase()}...</div>}
-            {data.isError && <div className="rounded-lg bg-red-50 p-4 text-red-700">{data.error.message}</div>}
-            {data.isSuccess && (
-              <JsonTable
-                value={data.data.data && typeof data.data.data === 'object' && 'items' in data.data.data
-                  ? (data.data.data as { items: unknown[] }).items
-                  : data.data.data}
-                onDelete={(user.role === 'FAMILY' && active.slug === 'students') || (user.role === 'SYSTEM_ADMIN' && active.slug === 'subjects')
-                  ? deleteRecord
-                  : undefined}
-              />
-            )}
-          </DataPanel>
+          {['payouts', 'terms'].includes(active.slug) && data.isLoading && <DataPanel><div className="grid min-h-32 place-items-center text-slate-500">Loading {active.label.toLowerCase()}...</div></DataPanel>}
+          {['payouts', 'terms'].includes(active.slug) && data.isError && <DataPanel><div role="alert" className="rounded-lg bg-red-50 p-4 text-red-700">{data.error.message}</div></DataPanel>}
+          {!['payouts', 'terms'].includes(active.slug) && (
+            <DataPanel>
+              {data.isLoading && <div className="grid min-h-52 place-items-center text-slate-500">Loading {active.label.toLowerCase()}...</div>}
+              {data.isError && <div className="rounded-lg bg-red-50 p-4 text-red-700">{data.error.message}</div>}
+              {data.isSuccess && (
+                <JsonTable
+                  value={data.data.data && typeof data.data.data === 'object' && 'items' in data.data.data
+                    ? (data.data.data as { items: unknown[] }).items
+                    : data.data.data}
+                  onDelete={(user.role === 'FAMILY' && active.slug === 'students') || (user.role === 'SYSTEM_ADMIN' && active.slug === 'subjects')
+                    ? deleteRecord
+                    : undefined}
+                />
+              )}
+            </DataPanel>
+          )}
         </div>
       </section>
     </main>

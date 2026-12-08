@@ -15,6 +15,15 @@ describe('Melihik Tutor API', () => {
     expect(response.body.success).toBe(true);
   });
 
+  it('returns password validation errors under the password field during registration', async () => {
+    const response = await request(app)
+      .post('/api/v1/auth/register')
+      .send({ fullName: 'Test User', email: 'test@example.com', password: 'alllowercase123', role: 'FAMILY' });
+
+    expect(response.status).toBe(400);
+    expect(response.body.data.fieldErrors.password).toContain('Password must contain an uppercase letter');
+  });
+
   it('rejects protected routes without a token', async () => {
     const response = await request(app).get('/api/v1/family/profile');
     expect(response.status).toBe(401);
