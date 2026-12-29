@@ -19,7 +19,10 @@ async function main() {
   });
 
   await prisma.subject.createMany({
-    data: ['Mathematics', 'English', 'Physics', 'Chemistry', 'Biology'].map((name) => ({ name })),
+    data: [
+      'Mathematics', 'English', 'Physics', 'Chemistry', 'Biology',
+      'Geography', 'History', 'Civics', 'Amharic', 'Computer Science',
+    ].map((name) => ({ name })),
     skipDuplicates: true,
   });
   await prisma.gradeLevel.createMany({

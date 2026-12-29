@@ -393,7 +393,7 @@ function SettingsEditor({ value, onSaved }: { value: unknown; onSaved: () => voi
 }
 
 function CurrentTermsActions({ value, onSaved }: { value: unknown; onSaved: () => void }) {
-  type Document = { id: string; type: string; version: string; title: string; content: string; acceptedAt: string | null };
+  type Document = { id: string; type: string; version: string; title: string; content: string; acceptedAt: string | null; requiredForTutorApplication?: boolean };
   const documents = Array.isArray(value) ? value as Document[] : [];
   const [errors, setErrors] = useState<Record<string, string>>({});
   const accept = async (id: string) => {
@@ -420,6 +420,34 @@ function CurrentTermsActions({ value, onSaved }: { value: unknown; onSaved: () =
           {errors[document.id] && <p role="alert" className="mt-3 text-sm text-red-700">{errors[document.id]}</p>}
         </article>
       ))}
+    </section>
+  );
+}
+
+function TutorApplicationSubmit({ onSaved }: { onSaved: () => void }) {
+  const terms = useQuery({
+    queryKey: ['tutor-application-terms'],
+    queryFn: () => api<Array<{ id: string; type: string; version: string; title: string; content: string; acceptedAt: string | null; requiredForTutorApplication?: boolean }>>('/terms/current'),
+  });
+  const requiredTerms = terms.data?.data.filter((document) => document.requiredForTutorApplication) ?? [];
+  const canSubmit = new Set(requiredTerms.map((document) => document.type)).size === 3
+    && requiredTerms.every((document) => document.acceptedAt);
+
+  return (
+    <section className="mb-5 rounded-2xl bg-white p-5 shadow-card">
+      <h2 className="font-bold text-forest-950">Required tutor policies</h2>
+      <p className="mt-1 text-sm text-slate-600">Read and accept the current terms, tutor regulations, and code of conduct before submitting your application.</p>
+      {terms.isLoading && <p className="mt-3 text-sm text-slate-500">Loading required policies...</p>}
+      {terms.isError && <p role="alert" className="mt-3 text-sm text-red-700">{terms.error.message}</p>}
+      {terms.data && <div className="mt-4"><CurrentTermsActions value={requiredTerms} onSaved={() => { onSaved(); void terms.refetch(); }} /></div>}
+      {terms.isSuccess && !canSubmit && (
+        <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+          {requiredTerms.length < 3
+            ? 'The administrator must publish all required tutor policies before you can submit.'
+            : 'Accept each required policy above to enable application submission.'}
+        </p>
+      )}
+      {canSubmit && <ApiForm title="Submit tutor application for administrator review" endpoint="/tutor/application/submit" fields={[]} onSaved={onSaved} submitLabel="Submit application" />}
     </section>
   );
 }
@@ -469,7 +497,7 @@ function AdminTermsActions({ value, onSaved }: { value: unknown; onSaved: () => 
         <h2 className="font-bold text-forest-950">Create a real terms document</h2>
         <p className="mt-1 text-sm text-slate-600">Enter your approved policy text. Nothing is published automatically unless you choose it.</p>
         <div className="mt-4 grid gap-3 md:grid-cols-2">
-          <input name="type" required minLength={2} placeholder="Document type, e.g. TERMS_OF_SERVICE" className="rounded-lg border p-3" />
+          <input name="type" required minLength={2} placeholder="Type: TERMS_AND_CONDITIONS, TUTOR_TERMS_AND_REGULATIONS, or CODE_OF_CONDUCT" className="rounded-lg border p-3" />
           <input name="version" required placeholder="Version" className="rounded-lg border p-3" />
           <input name="title" required minLength={2} placeholder="Title" className="rounded-lg border p-3 md:col-span-2" />
           <textarea name="content" required minLength={20} placeholder="Approved policy content" className="min-h-40 rounded-lg border p-3 md:col-span-2" />
@@ -1688,7 +1716,7 @@ export function DashboardActions({
         <TutorProfileForm value={value} onSaved={onSaved} />
         <TutorQualificationsEditor value={value} onSaved={onSaved} />
         <TutorDocumentForm onSaved={onSaved} />
-        {canSubmit && <ApiForm title="Submit tutor application for administrator review" endpoint="/tutor/application/submit" fields={[]} onSaved={onSaved} submitLabel="Submit application" />}
+        {canSubmit && <TutorApplicationSubmit onSaved={onSaved} />}
       </>;
     }
     if (module === 'profile') return <>
@@ -1699,7 +1727,7 @@ export function DashboardActions({
     if (module === 'overview') return user.applicationStatus === 'APPROVED' ? null : <>
       <TutorQualificationsEditor value={value} onSaved={onSaved} />
       <TutorDocumentForm onSaved={onSaved} />
-      <ApiForm title="Submit tutor application for review" endpoint="/tutor/application/submit" fields={[]} onSaved={onSaved} submitLabel="Submit application" />
+      <TutorApplicationSubmit onSaved={onSaved} />
     </>;
     if (module === 'assignments') return <TutorAssignmentActions value={value} onSaved={onSaved} />;
     if (module === 'progress') return <ProgressReportForm onSaved={onSaved} />;

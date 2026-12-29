@@ -19,3 +19,5 @@ Full-stack home tutoring management platform.
 ## Email verification and tutor approval
 
 Registration requires email delivery to be configured. Both account types must verify the emailed link before signing in. Families can sign in after verification. Tutors receive limited application access after verification to complete their profile, add qualifications, and upload supporting documents; the application must be submitted and approved by an administrator before normal tutor sign-in is allowed. Administrators review the submitted profile, qualifications, and documents from Tutor Applications. If SMTP settings are missing, registration is blocked with an explicit error. If delivery fails after account creation, correct the SMTP settings and use the registration form's resend-verification action.
+
+Before a tutor can submit an application, an administrator must publish the current `TERMS_AND_CONDITIONS`, `TUTOR_TERMS_AND_REGULATIONS`, and `CODE_OF_CONDUCT` documents. Tutors must accept each current version. The seed script also inserts the ten default subjects and is safe to rerun.

@@ -2,9 +2,9 @@ import { useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Bell, CalendarDays, ChevronRight, ClipboardList, Download, GraduationCap,
+  ArrowUpRight, Bell, CalendarDays, ChevronRight, ClipboardList, Download, GraduationCap,
   Headphones, LayoutDashboard, LogOut, Plus, Search, Settings, UserRound,
-  Users, WalletCards, BookOpen, Star, Send,
+  Users, WalletCards, BookOpen, Star, Send, type LucideIcon,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api, downloadFile } from '../services/api';
@@ -67,6 +67,33 @@ function EmptyState({ text }: { text: string }) {
       <div><ClipboardList className="mx-auto text-forest-300" /><p className="mt-3">{text}</p></div>
     </div>
   );
+}
+
+function metricIcon(label: string, fallback: LucideIcon): LucideIcon {
+  const key = label.toLowerCase();
+  if (/student|family|tutor|user/.test(key)) return Users;
+  if (/lesson|session|schedule|availability/.test(key)) return CalendarDays;
+  if (/payment|earning|revenue|payout/.test(key)) return WalletCards;
+  if (/request|assignment|application/.test(key)) return ClipboardList;
+  if (/progress|report|grade/.test(key)) return GraduationCap;
+  if (/review|rating/.test(key)) return Star;
+  return fallback;
+}
+
+function metricModule(label: string, role: string, modules: Module[]): Module {
+  const key = label.toLowerCase();
+  let slug = 'overview';
+
+  if (/notification/.test(key)) slug = 'notifications';
+  else if (/payment|earning|revenue|payout|collected/.test(key)) slug = role === 'TUTOR' ? 'earnings' : 'payments';
+  else if (/lesson|session|schedule|availability/.test(key)) slug = 'lessons';
+  else if (/progress|report|grade/.test(key)) slug = 'progress';
+  else if (/assignment/.test(key)) slug = role === 'TUTOR' ? 'assignments' : 'requests';
+  else if (/request|engagement/.test(key)) slug = 'requests';
+  else if (/student|family/.test(key)) slug = role === 'SYSTEM_ADMIN' ? 'families' : 'students';
+  else if (/tutor|application/.test(key)) slug = role === 'SYSTEM_ADMIN' ? 'applications' : 'profile';
+
+  return modules.find((module) => module.slug === slug) ?? modules[0];
 }
 
 function JsonTable({ value, onDelete }: { value: unknown; onDelete?: (id: string) => void }) {
@@ -271,17 +298,18 @@ export function Dashboard() {
   }
 
   return (
-    <main className="min-h-screen bg-[#f3f6f4]">
-      <aside className="fixed bottom-0 left-0 top-0 z-30 hidden w-72 overflow-y-auto bg-forest-950 p-5 text-white md:block">
+    <main className="dashboard-shell min-h-screen bg-[#f6f8f7] text-slate-800">
+      <aside className="fixed bottom-0 left-0 top-0 z-30 hidden w-72 overflow-y-auto border-r border-slate-200/80 bg-white p-5 text-slate-800 shadow-[8px_0_32px_rgba(15,23,42,0.03)] md:block">
         <div className="flex items-center gap-3 px-2">
-          <span className="grid h-10 w-10 place-items-center rounded-xl bg-gold text-forest-950"><GraduationCap size={21} /></span>
-          <div><b>MELIHIK</b><small className="block tracking-[0.18em] text-emerald-200">TUTOR</small></div>
+          <span className="grid h-11 w-11 place-items-center rounded-2xl bg-gradient-to-br from-forest-700 to-forest-950 text-white shadow-lg shadow-forest-900/15"><GraduationCap size={22} strokeWidth={1.8} /></span>
+          <div><b className="tracking-wide text-forest-950">MELIHIK</b><small className="block text-[10px] font-bold tracking-[0.2em] text-forest-600">TUTOR</small></div>
         </div>
-        <div className="mt-7 rounded-xl border border-white/10 bg-white/5 p-3">
-          <p className="text-xs text-emerald-100/60">{user.role.replaceAll('_', ' ')}</p>
-          <p className="mt-1 truncate font-bold">{user.fullName}</p>
+        <div className="mt-7 rounded-2xl border border-slate-200/80 bg-slate-50 p-3">
+          <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-slate-400">{user.role.replaceAll('_', ' ')}</p>
+          <p className="mt-1 truncate text-sm font-bold text-slate-800">{user.fullName}</p>
         </div>
-        <nav className="mt-6 space-y-1">
+        <p className="mb-2 mt-7 px-3 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Workspace</p>
+        <nav aria-label="Dashboard navigation" className="space-y-1">
           {modules.map((module) => {
             const Icon = module.icon;
             const isActive = active.slug === module.slug;
@@ -289,48 +317,82 @@ export function Dashboard() {
               <Link
                 key={module.slug}
                 to={`/dashboard/${module.slug}`}
+                aria-current={isActive ? 'page' : undefined}
                 className={isActive
-                  ? 'flex items-center justify-between rounded-lg bg-emerald-600 px-3 py-3 text-sm text-white shadow-lg'
-                  : 'flex items-center justify-between rounded-lg px-3 py-3 text-sm text-emerald-100/70 hover:bg-white/5 hover:text-white'}
+                  ? 'flex items-center justify-between rounded-xl bg-forest-50 px-3 py-2.5 text-sm font-semibold text-forest-900 ring-1 ring-forest-700/10'
+                  : 'flex items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium text-slate-500 hover:bg-slate-50 hover:text-forest-900'}
               >
-                <span className="flex items-center gap-3"><Icon size={18} />{module.label}</span>
-                {isActive && <ChevronRight size={15} />}
+                <span className="flex items-center gap-3"><Icon size={18} strokeWidth={1.8} />{module.label}</span>
+                {isActive && <ChevronRight size={15} strokeWidth={2} />}
               </Link>
             );
           })}
         </nav>
-        <button onClick={logout} className="mt-8 flex w-full items-center gap-3 rounded-lg border border-white/10 px-3 py-3 text-sm text-emerald-100/70 hover:bg-white/5">
-          <LogOut size={18} /> Sign out
+        <button onClick={logout} className="mt-8 flex w-full items-center gap-3 rounded-xl border border-slate-200 px-3 py-3 text-sm font-semibold text-slate-500 hover:bg-slate-50 hover:text-forest-900">
+          <LogOut size={18} strokeWidth={1.8} /> Sign out
         </button>
       </aside>
       <section className="md:ml-72">
-        <header className="sticky top-0 z-20 flex h-18 items-center justify-between border-b border-forest-900/5 bg-white/95 px-5 py-4 backdrop-blur md:px-8">
+        <header className="sticky top-0 z-20 flex min-h-[72px] items-center justify-between border-b border-slate-200/80 bg-white/90 px-5 py-3 backdrop-blur-xl md:px-8">
           <div className="relative hidden w-72 items-center sm:flex">
-            <Search className="absolute left-3 text-slate-400" size={17} />
-            <input className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-10 pr-3 text-sm outline-none focus:border-forest-600" placeholder="Search platform" />
+            <Search className="absolute left-3 text-slate-400" size={17} strokeWidth={1.8} />
+            <input className="w-full rounded-xl border border-slate-200 bg-slate-50/80 py-2.5 pl-10 pr-3 text-sm outline-none transition focus:border-forest-600 focus:bg-white focus:ring-4 focus:ring-forest-700/10" placeholder="Search platform" />
           </div>
           <div className="ml-auto flex items-center gap-3">
-            <Link to="/dashboard/notifications" aria-label={`${unreadCount} unread notifications`} className="relative grid h-10 w-10 place-items-center rounded-full border bg-white">
-              <Bell size={18} />
-              {unreadCount > 0 && <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-gold px-1 text-[10px] font-bold text-forest-950">{unreadCount}</span>}
+            <Link to="/dashboard/notifications" aria-label={`${unreadCount} unread notifications`} className="relative grid h-10 w-10 place-items-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-forest-800">
+              <Bell size={18} strokeWidth={1.8} />
+              {unreadCount > 0 && <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-forest-700 px-1 text-[10px] font-bold text-white">{unreadCount}</span>}
             </Link>
-            <span className="grid h-10 w-10 place-items-center rounded-full bg-forest-100 font-bold text-forest-800">{user.fullName.charAt(0)}</span>
+            <span className="grid h-10 w-10 place-items-center rounded-xl bg-forest-100 text-sm font-bold text-forest-800 ring-1 ring-forest-700/10">{user.fullName.charAt(0)}</span>
           </div>
         </header>
+        <nav aria-label="Dashboard navigation" className="flex gap-2 overflow-x-auto border-b border-slate-200/80 bg-white px-4 py-3 md:hidden">
+          {modules.map((module) => {
+            const Icon = module.icon;
+            const isActive = active.slug === module.slug;
+            return (
+              <Link
+                key={module.slug}
+                to={`/dashboard/${module.slug}`}
+                aria-current={isActive ? 'page' : undefined}
+                className={isActive
+                  ? 'flex shrink-0 items-center gap-2 rounded-xl bg-forest-50 px-3 py-2 text-xs font-semibold text-forest-900'
+                  : 'flex shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-slate-500 hover:bg-slate-50'}
+              >
+                <Icon size={16} strokeWidth={1.8} />{module.label}
+              </Link>
+            );
+          })}
+        </nav>
         <div className="p-5 md:p-8">
-          <PageHeader title={active.label} subtitle={`${user.role.replaceAll('_', ' ').toLowerCase()} workspace`} action={action} />
+          <PageHeader title={active.label} subtitle={`${user.role.replaceAll('_', ' ').toLowerCase()} workspace`} action={action} icon={active.icon} />
           {exportError && <p role="alert" className="mb-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{exportError}</p>}
           {(!['payouts', 'terms'].includes(active.slug) || data.isSuccess) && (
             <DashboardActions user={user} module={active.slug} value={data.data?.data} onSaved={refresh} />
           )}
           {active.slug === 'overview' && data.isSuccess && (
             <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-              {Object.entries(data.data.data as Record<string, unknown>).slice(0, 4).map(([key, value]) => (
-                <div key={key} className="rounded-2xl border border-forest-900/5 bg-white p-5 shadow-card">
-                  <p className="text-xs font-bold uppercase tracking-wide text-slate-400">{key.replace(/([A-Z])/g, ' $1')}</p>
-                  <p className="mt-3 text-3xl font-bold text-forest-900">{typeof value === 'object' ? '-' : String(value)}</p>
-                </div>
-              ))}
+              {Object.entries(data.data.data as Record<string, unknown>).slice(0, 4).map(([key, value]) => {
+                const Icon = metricIcon(key, active.icon);
+                const destination = metricModule(key, user.role, modules);
+                return (
+                  <Link
+                    key={key}
+                    to={`/dashboard/${destination.slug}`}
+                    aria-label={`View ${destination.label} for ${key.replace(/([A-Z])/g, ' $1')}`}
+                    className="group block rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_8px_28px_rgba(15,23,42,0.04)] transition hover:-translate-y-0.5 hover:border-forest-700/20 hover:shadow-card"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <p className="text-xs font-bold uppercase tracking-[0.1em] text-slate-400">{key.replace(/([A-Z])/g, ' $1')}</p>
+                      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-forest-50 text-forest-700 transition group-hover:bg-forest-700 group-hover:text-white"><Icon size={19} strokeWidth={1.8} /></span>
+                    </div>
+                    <p className="mt-3 text-3xl font-bold tracking-tight text-forest-950">{typeof value === 'object' ? '-' : String(value)}</p>
+                    <span className="mt-4 flex items-center gap-1 text-xs font-semibold text-forest-700">
+                      View {destination.label}<ArrowUpRight size={14} strokeWidth={2} className="transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
+                    </span>
+                  </Link>
+                );
+              })}
             </div>
           )}
           {['payouts', 'terms'].includes(active.slug) && data.isLoading && <DataPanel><div className="grid min-h-32 place-items-center text-slate-500">Loading {active.label.toLowerCase()}...</div></DataPanel>}

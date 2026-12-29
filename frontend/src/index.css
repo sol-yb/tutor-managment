@@ -13,5 +13,30 @@
 body { margin: 0; min-width: 320px; }
 button, input, select, textarea { font: inherit; }
 button, a { transition: 160ms ease; }
+.dashboard-shell button {
+  transition: background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease, color 160ms ease, transform 160ms ease;
+}
+.dashboard-shell button:hover:not(:disabled) { transform: translateY(-1px); }
+.dashboard-shell button:focus-visible,
+.dashboard-shell a:focus-visible,
+.dashboard-shell input:focus-visible,
+.dashboard-shell select:focus-visible,
+.dashboard-shell textarea:focus-visible {
+  outline: 3px solid rgb(30 134 97 / 28%);
+  outline-offset: 2px;
+}
+.dashboard-shell button[class~="bg-forest-900"] {
+  box-shadow: 0 5px 14px rgb(10 61 46 / 15%);
+}
+.dashboard-shell button[class~="bg-forest-900"]:hover:not(:disabled) {
+  background-color: #11543f;
+  box-shadow: 0 8px 18px rgb(10 61 46 / 20%);
+}
+.dashboard-shell input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.dashboard-shell select,
+.dashboard-shell textarea {
+  border-color: #dbe3e0;
+  border-radius: 0.75rem;
+}
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: #b4c4bc; border-radius: 999px; }

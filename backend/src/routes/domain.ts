@@ -14,6 +14,7 @@ import { sendSms } from '../services/sms.js';
 import { sendEmail } from '../emails/email.js';
 import PDFDocument from 'pdfkit';
 import { putPrivateObject, getPrivateObject } from '../services/storage.js';
+import { getMissingTutorTerms, REQUIRED_TUTOR_TERM_TYPES } from '../services/tutor-application.js';
 
 const router = Router();
 
@@ -696,6 +697,19 @@ router.post('/tutor/application/submit', requireTutorApplicationAccess('TUTOR'),
       || tutor.experienceYears === null || tutor.hourlyRate === null || subjectCount === 0
       || qualificationCount === 0 || documentCount === 0) {
       throw new HttpError(400, 'Complete your profile, choose at least one subject, add a qualification, and upload a verification document before submitting');
+    }
+    const requiredTerms = await prisma.termsDocument.findMany({
+      where: { type: { in: [...REQUIRED_TUTOR_TERM_TYPES] }, publishedAt: { not: null } },
+      orderBy: [{ type: 'asc' }, { publishedAt: 'desc' }],
+      distinct: ['type'],
+      include: { acceptances: { where: { userId: request.auth!.userId }, select: { id: true } } },
+    });
+    const missingTerms = getMissingTutorTerms(requiredTerms.map((document) => ({
+      type: document.type,
+      accepted: document.acceptances.length > 0,
+    })));
+    if (missingTerms.length > 0) {
+      throw new HttpError(400, `Accept the current published tutor policies before submitting: ${missingTerms.join(', ')}`);
     }
     await prisma.$transaction([
       prisma.tutor.update({ where: { id: tutor.id }, data: { applicationStatus: 'SUBMITTED' } }),
@@ -1657,13 +1671,18 @@ router.get('/terms/current', async (request: AuthRequest, response, next) => {
   try {
     const documents = await prisma.termsDocument.findMany({
       where: { publishedAt: { not: null } },
-      include: { acceptances: { where: { userId: request.auth!.userId }, select: { acceptedAt: true } } },
       orderBy: [{ type: 'asc' }, { publishedAt: 'desc' }],
+      distinct: ['type'],
+      include: { acceptances: { where: { userId: request.auth!.userId }, select: { acceptedAt: true } } },
     });
     response.json({
       success: true,
       message: 'Published terms retrieved',
-      data: documents.map(({ acceptances, ...document }) => ({ ...document, acceptedAt: acceptances[0]?.acceptedAt ?? null })),
+      data: documents.map(({ acceptances, ...document }) => ({
+        ...document,
+        acceptedAt: acceptances[0]?.acceptedAt ?? null,
+        requiredForTutorApplication: REQUIRED_TUTOR_TERM_TYPES.includes(document.type as typeof REQUIRED_TUTOR_TERM_TYPES[number]),
+      })),
     });
   } catch (error) { next(error); }
 });
